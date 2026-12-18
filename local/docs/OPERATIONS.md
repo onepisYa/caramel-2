@@ -5,6 +5,7 @@
 > 版本保存：**自 2026-12-18 19:0x 起由 git 历史承担**（分支 `onepisya-dev-fork`），不再保留 `.bak` 旁挂文件 —— 备份文件是「拉屎」，版本该由版本库管
 > 上游 README 仍是权威功能文档（README.md，英文）；本文件只管**本地怎么跑、怎么维护**。
 > 修订记录：v2.1（16:2x 补 ASR 复核结果 + whisper 模型并发拉取记录 + bootstrap 端到端复跑 + 事故 G/H）→ v2 附录
+> 修订记录：v2.8（19:3x 对话台三件套：双方音色 + 每句「▶ 回放」缓存 + 流式 PCM 输出；应答脑多 provider 兜底（事故 O、规则 15）；附作者演示视频拆解结论）
 > 修订记录：v2.7（19:0x **目录收拢**：4 份文档 + 9 个脚本 + 清单全部移入 `local/{docs,scripts}/`；删除 `OPERATIONS-v1.md.bak`（版本交给 git）；脚本路径改用 `SCRIPT_DIR` 自推导）
 > 修订记录：v2.6（18:4x 第三轮回收账 + 对话台证据资产登记 + 第二轮四维复盘落盘 + token 统计口径更正）
 > 修订记录：v2.5（18:1x 新增 local/scripts/chat_web.py 网页对话台（扩展 upstream web.py，不改上游）+ 事故 N + 规则 14 + 纳入分支 onepisya-dev-fork）
@@ -302,6 +303,19 @@ aria2 分片乱序写入，文件呈稀疏状：
 - 复用 `local/scripts/voice-loop.py` 的 `transcribe`（ASR）、`llm_reply`（应答脑）、`probe_level`（麦克风电平探测），不复制代码。
 - 实测（2026-12-18 18:1x）：文字模式全程 **5.68 s**；语音模式全程 **11.12 s**（ASR 3.7 s + LLM 1.9 s + TTS 5.4 s），ASR 逐词正确。
 - **upstream `web.py` 本身没有对话能力**：端点全集只有 `GET /`、`GET /api/list`、`GET /generations/*.wav`、`POST /api/generate`；全文无 `getUserMedia` / `MediaRecorder` / `SpeechRecognition` / `/api/chat`。它只做「打字 → 合成 WAV」，对话那一段 upstream 根本没提供（见 §12 事故 N 注）。
+**本项目扩展的三个接口（2026-12-18 19:3x）**：
+
+| 接口 | 作用 | 实现要点 |
+|---|---|---|
+| `POST /api/chat` | 整段模式：识别 → 应答 → 一次性合成 | 语气可选；返回 wav 路径 |
+| `POST /api/chat/stream` | **流式模式**：对方音频以 float32 PCM 逐块吐出 | 响应头带 `X-Transcript` / `X-Reply` / `X-Sample-Rate` / `X-Partner-File`；body 是原始 PCM |
+| `POST /api/speak` | 把一句话合成并**缓存**，供「▶ 回放」按钮调用 | 文件名 `chat_<sha1(文字 音色 语气)>.wav`；同参二次调用直接命中缓存 |
+
+**流式的关键实现**：`engine.stream()` 必须在 MLX 线程里跑（线程亲和性），而 socket 写要在 HTTP 线程 —— 故用 `ThreadPoolExecutor(max_workers=1)` + `queue.Queue` 把音频块从模型线程搬到 HTTP 线程；浏览器端用 Web Audio API 的 `createBufferSource` 按块排队，首声即到。
+
+**两侧音色**：对方默认 `caramel-2-female`，我方默认 `caramel-2-male`；我方台词由 `/api/speak` 单独合成，所以「你说的话」也能用指定嗓子回放。
+
+**实测（2026-12-18 19:2x–19:3x）**：流式 TTFB **0.73 s**（含一次失败的 LLM 调用）/ 总 2.79 s / 音频 5.44 s；端到端（备用源应答）TTFB **2.60 s** / 总 4.48 s / 音频 4.80 s；`engine.stream()` 首声 **0.13 s**（冷 0.38 s），2.24 s 音频 0.82 s 生成完（比实时快）。
 
 ### 6.4 播放
 
@@ -413,6 +427,7 @@ uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下�
 11. **证据可复现**：对外报告的任何「已完成」都要能用 local/scripts/verify-weights.sh + local/scripts/smoke-test.sh 物理复现。
 12. **恢复路径必须端到端跑过一次**：写完 bootstrap.sh 不等于它能用 —— 必须真的执行一次并看到退出码 0（事故 H 就是这么抓到的）。
 13. **子进程环境要清干净**：aria2 会读 curl 风格的 all_proxy 环境变量，本机的 socks5:// 协议会让它抛错（事故 G），故在脚本内 unset。
+15. **应答大脑必须有兜底源**：单一 LLM 端点会限流（事故 O）。`llm_reply` 应从 `~/.hermes/config.yaml` 收集所有「能拿到 key」的 provider，主源优先、失败自动换源；并且**任何失败都要抛干净错误，绝不能把错误文本当台词合成出来**。
 14. **优先扩展 upstream，不平行重造**：评估「上游是不是已经能做这事」要读到**端点级**（列它的路由与前端调用），不能只跑个冒烟测试就下结论。缺的那一段用**继承 + 注入**的方式补（如 `local/scripts/chat_web.py` 继承 `web.py` 的 Handler），这样上游的 UI、播放列表、主题与后续修复红利都能直接接上。
 
 ---
@@ -518,4 +533,5 @@ rms 0.141 / p99 0.52 / 削波 0.04%。麦克风自动探测选中内置麦（-45
 | K | 播放报 BrokenPipe | ffmpeg 9 里 ffplay 的 -ac 改名 -ch_layout，且默认要开视频窗口 | -ch_layout mono -nodisp -autoexit | local/docs/RETRO.md §1.C3 |
 | L | 麦克风录出来全零 | macOS 同时暴露 iPhone 连续互通麦克风等死设备（-91 dB） | 启动时逐设备探测电平，自动选最响的 | local/docs/RETRO.md §1.C4 |
 | M | 录到 5.9s 但转写为空 | 安静房间底噪约 -49 dBFS 与静音阈值 -45 dB 太贴近，说话一停就切轮 | 阈值/时长参数化（--silence），手册写清底噪关系 | local/docs/RETRO.md §1.D1 |
+| O | 应答脑直接返回 429 限流错误串，甚至被当成台词念出来 | 共享的 `MINIMAX_CN_API_KEY` 触发限流；`llm_reply` 只认一个 provider 且把异常文本当回复 | 应答脑改为**多 provider 兜底**（主源失败自动切备用源，兜底源 token 预算放大到 1500）；失败时抛干净错误，**绝不合成错误串**；并从 `~/.hermes/.env` 补齐缺失的 key | §8 规则 15 |
 | N | `import voice_loop` 报 ModuleNotFoundError | 文件名带连字符（`voice-loop.py`）不是合法 Python 模块名 | 用 `importlib.util.spec_from_file_location` 按路径加载，不改名（免得连带改既有文档与引用） | §6.3 |

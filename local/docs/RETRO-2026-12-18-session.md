@@ -439,9 +439,76 @@ macOS 用户日常 Chrome 进程 —— **都不是本会话自造物**（回收
 | 4 | 对话台改流式（首声 ~0.25s），不再等整段合成完再播 | 主公嫌一轮 11 秒慢 | 主公发起 | 浏览器端首声 < 1 秒 |
 | 5 | 会话结束时停掉 7860 上的服务 | 会话结束 | 会话结束 | `lsof -iTCP:7860` 无监听 |
 
+## 8. 追加（19:0x–19:4x）：作者演示拆解 + 对话台三件套 + 作者提示词里的隐藏线索
+
+### 8.1 主公的三个质询与研究结论
+
+质询：① 作者演示是不是实时对话流？② 他是不是部署在别的平台上？③ 怎么做才能有那个效果？
+
+| 结论 | 证据（已核一手来源） |
+|---|---|
+| 演示视频是**离线生成 + 人工剪辑**，不是实时对话 | 下载原片（94.1 s / 3.86 MB）抽帧逐帧看：字幕是**预写脚本**的卡拉OK式高亮轨（当前句高亮 + 小波形图标，说过的句变暗）；第三方拆解原文："Cloudy generated the mother's and son's lines separately and brought her voice in a third of a second early to interrupt him. **An editor decided when she would cut in.**" |
+| Cloudy 是**训练/实验平台**，不是部署平台 | cloudy.so 自述为 "a platform for running machine learning research on cloud GPUs"；HuggingFace 模型页写明 "This model isn't deployed by any Inference Provider." ⇒ **没有托管版可借** |
+| 真做实时抢话的是上一代 **Caramel-1** | 413M 的 speech-to-speech 对话模型，作者自述「说出来的话大多没意义」，但**时机、打断、附和**接近真人 |
+
+**结论**：想要作者那个效果，不能等现成服务，只能**照着他的做法自己搭** —— 每句单独生成、缓存下来、可回放、时机由代码编排。
+
+### 8.2 作者提示词里的隐藏线索（本轮最值钱的发现）
+
+upstream README 那段 setup prompt 不是随便写的，里面藏着四条可直接落地的线索：
+
+| 线索 | 原文 | 我们的落地 |
+|---|---|---|
+| **笑与换气没有标签，靠文本触发** | "Laughs and breaths. They come from the model when the line calls for them. **There is no tag for them.**" | 应答脑 system prompt 改成「像打电话的人说话：偶尔 um, / I...，句子可断掉，可用 <p:500>」⇒ 实测应答已带 `Um,` 与 `<p:500>` |
+| **停顿标签可用** | "Write `<p:200>`, `<p:500>` or `<p:900>`" | 允许模型在应答里插 `<p:500>`；**合成层保留、字幕层用 `strip_pause_tags` 去掉** |
+| **数字要写成词** | "Write numbers out as words"（模型对数字/字母错词率 10.2%） | 写进 system prompt |
+| **长文本错词率高 ⇒ 一句一个文件** | "Make each line its own file, one to three sentences long, since long text causes more mistakes" | 新增 `split_sentences()`：按句切（≤220 字符）逐段合成再拼接 |
+| **这句不满意就换 seed** | "If a line sounds off, try another seed." | 每条字幕旁加「🎲 换一稿」；`/api/speak` 支持 `seed` 并按 seed 参与缓存键 |
+
+**认知修正**：我原以为「模型自带笑声」是模型能力的默认输出。读完提示词才明白——**它是文本写得像人说话时才出现**。干净书面句不会带出笑和换气。
+
+### 8.3 对话台三件套（主公要的效果，已落地并实测）
+
+| 需求 | 实现 | 实测 |
+|---|---|---|
+| 字幕旁有播放按钮 | 每条 turn 带「▶ 回放」+「🎲 换一稿」 | 页面已出图 |
+| 我是男生 / 对方是女生，各回各的声 | 对方 `caramel-2-female`；我的台词由 `/api/speak` 用 `caramel-2-male` 单独合成 | 两条分别落 wav |
+| **生成一遍可复用** | `/api/speak` 缓存键 `sha1(文字\|音色\|语气\|seed)` → `generations/chat_<hash>.wav` | 首调 3.77 s → 再调 **cached=true 秒出** |
+| **流式输出** | `POST /api/chat/stream`：float32 PCM 分块推送，响应头带 `X-Transcript` / `X-Reply` / `X-Sample-Rate` / `X-Partner-File` | `engine.stream()` 首声 **0.13 s**（冷 0.38 s）；端到端 TTFB 2.60 s / 4.80 s 音频 |
+
+**流式的关键工程点**：`engine.stream()` 必须在 MLX 线程跑（线程亲和性），socket 写要在 HTTP 线程 ⇒ 用 `ThreadPoolExecutor(max_workers=1)` + `queue.Queue` 把音频块跨线程搬运；浏览器端用 Web Audio API 的 `createBufferSource` 按块排队，首声即到。
+
+### 8.4 本轮三个坑
+
+| # | 坑 | 根因 | 防线 |
+|---|---|---|---|
+| P1 | 主源 429，"LLM brain failed: HTTP 429" 被当台词念了出来 | `llm_reply` 只认一个 provider，且把异常文本当回复返回 | 多 provider 兜底 + 失败抛干净错误（OPERATIONS 事故 O / 规则 15） |
+| P2 | 兜底源有时只回思考块、正文为空 | Xing4.1 是推理模型，300 token 全被思考吃掉 | 兜底源 token 预算放大到 1500 |
+| P3 | 首声比预期慢 | 先试主源失败再切备用源，串行多花约 0.5 s | 接受；主源恢复后自然消失 |
+| P4 | hindsight 写入报「Start the Hindsight API server」，但 health 是 healthy、9178 在监听 | CLI 瞬时连接失败，非服务宕机 | 直接重试即成功（回执 `cli_put_20261218_194159`）；不要据此判定服务已死 |
+
+### 8.5 本段 token 实测（口径见 `local/scripts/token-stats.py`，测量时刻 2026-12-18 19:4x）
+
+| 项 | 值 |
+|---|---|
+| 总 token | **36,418,524**（input 381,149 / output 195,588 / cacheRead 35,841,787） |
+| cacheRead 占比 | **98.4%** |
+| 消息 / 工具调用 / thinking | 398 行 / 183 次 / 159 个 |
+| 人类消息 | 4 条 |
+| 工具输出进上下文 | 290.7 KB（最大单条 65,276 B） |
+
+结论：这一段**几乎全是缓存读**（98.4%），增量成本 = input + output ≈ 57.7 万 token；真正的花销在**工具往返次数与工具输出体积**，不是 token 总量。
+
+### 8.6 沉淀
+
+- OPERATIONS 新增事故 **O**、规则 **15**，§6.3 补三个接口的契约与实测。
+- MANUAL §3.1.1 重写为「双方音色 + 回放 + 流式」，含控件表与延迟账。
+- hindsight 入库一条 fact：作者演示的制作方式（离线生成 + 人工剪辑）与 Cloudy 的定位（训练平台而非部署平台）。
+
+
 ---
 
-## 8. 附：本次所有可复跑证据
+## 9. 附：本次所有可复跑证据
 
     cd ~/Projects/caramel-2
     bash local/scripts/verify-weights.sh     # 5/5 PASS，退出码 0
@@ -451,4 +518,5 @@ macOS 用户日常 Chrome 进程 —— **都不是本会话自造物**（回收
     bash ~/.hermes/scripts/verifiers/verify-hindsight-skill.sh   # 11/11 PASS
     hindsight memory recall hermes 'caramel-2 实时语音对话'   # 应召回本次 4 条 fact
     .venv/bin/python local/scripts/chat_web.py --port 7860    # 合成台 + 对话台同页，GET / → 200
+    curl -s -X POST http://127.0.0.1:7860/api/speak -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:7860' -d '{"text":"Hello","voice":"caramel-2-male","style":"normal"}'   # 合成即缓存，第二次 cached=true
     curl -s -X POST http://127.0.0.1:7860/api/chat -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:7860' -d '{"text":"Hello","role":"tutor","level":"intermediate","best_of":1}'

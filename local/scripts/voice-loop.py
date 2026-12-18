@@ -213,8 +213,37 @@ LEVELS = {
 }
 
 
+def _load_env_file() -> None:
+    """把 ~/.hermes/.env 里缺失的键补进进程环境（只补没有的，不覆盖已有值）。"""
+    env_path = Path(os.path.expanduser("~/.hermes/.env"))
+    if not env_path.exists():
+        return
+    try:
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and v and not os.environ.get(k):
+                os.environ[k] = v
+    except Exception:  # noqa: BLE001
+        pass
+
+
+PAUSE_TAG_RE = re.compile(r"<p:\d+>")
+
+
+def strip_pause_tags(text: str) -> str:
+    """把 <p:500> 这类停顿标签从**字幕文本**里去掉（合成时保留，字幕上不显示）。"""
+    return re.sub(r"\s{2,}", " ", PAUSE_TAG_RE.sub("", text)).strip()
+
+
 def llm_reply(text: str, level: str, role: str, history: list) -> str:
     import urllib.request
+
+    _load_env_file()
 
     cfg_path = Path(os.path.expanduser("~/.hermes/config.yaml"))
     if not cfg_path.exists():
@@ -225,18 +254,27 @@ def llm_reply(text: str, level: str, role: str, history: list) -> str:
     model_cfg = cfg.get("model", {}) or {}
     provs = cfg.get("providers", {}) or {}
     prov_name = model_cfg.get("provider")
-    prov = provs.get(prov_name) or {}
 
-    base_url = prov.get("base_url") or model_cfg.get("base_url")
-    model = prov.get("model") or model_cfg.get("default")
-    key_env = prov.get("key_env") or (prov_name or "").upper().replace("-", "_") + "_API_KEY"
-    key = os.environ.get(key_env)
+    # 候选 provider：主源优先，其余按配置顺序兜底（限流/故障时自动换源）
+    candidates = []
 
-    if not (base_url and model):
-        return "LLM brain: provider/base_url/model not resolvable from config."
-    if not key:
-        return ("LLM brain: env var %s is empty. Export it, or use --brain echo / --brain script:FILE."
-                % key_env)
+    def add_candidate(pname, pcfg, primary):
+        pcfg = pcfg or {}
+        base_url = pcfg.get("base_url") or (model_cfg.get("base_url") if primary else None)
+        mdl = pcfg.get("model") or (model_cfg.get("default") if primary else None)
+        key_env = pcfg.get("key_env") or (pname or "").upper().replace("-", "_") + "_API_KEY"
+        key = os.environ.get(key_env)
+        if base_url and mdl and key:
+            candidates.append({"name": pname or "?", "base_url": base_url,
+                               "model": mdl, "key": key, "primary": primary})
+
+    add_candidate(prov_name, provs.get(prov_name), True)
+    for pname, pcfg in provs.items():
+        if pname != prov_name:
+            add_candidate(pname, pcfg, False)
+
+    if not candidates:
+        return "LLM brain: provider/base_url/model/key not resolvable from config or env."
 
     role_prompt = {
         "tutor": ("You are an English speaking coach for a Chinese learner. "
@@ -249,6 +287,16 @@ def llm_reply(text: str, level: str, role: str, history: list) -> str:
                         "and follow up. Reply in natural spoken English."),
     }.get(role, "You are a friendly English conversation partner.")
 
+    # 上游 README 的提示词点明了关键：笑声与换气是模型自己加的，没有标签 ——
+    # 触发条件是**文本本身要像人说话**（犹豫、口语、停顿），干净书面句不会带出来。
+    style_prompt = (
+        " Sound like a person on a phone call, not a textbook: use the occasional "
+        "\"um,\" or \"I...\", let a thought trail off, and insert <p:500> where a "
+        "person would pause for a beat. Write numbers out as words. Never write "
+        "pause tags other than <p:500>."
+    )
+    role_prompt = role_prompt + style_prompt
+
     system = "%s Learner level: %s" % (role_prompt, LEVELS.get(level, LEVELS["intermediate"]))
     msgs = []
     for q, a in history[-6:]:
@@ -256,25 +304,33 @@ def llm_reply(text: str, level: str, role: str, history: list) -> str:
         msgs.append({"role": "assistant", "content": a})
     msgs.append({"role": "user", "content": text})
 
-    body = json.dumps({
-        "model": model,
-        "max_tokens": 300,
-        "system": system,
-        "messages": msgs,
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        base_url.rstrip("/") + "/v1/messages",
-        data=body,
-        headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001
-        return "LLM brain failed: %s" % exc
-    parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
-    return " ".join(p for p in parts if p).strip() or "LLM brain returned empty text."
-
+    errors = []
+    for cand in candidates:
+        body = json.dumps({
+            "model": cand["model"],
+            # 兜底源往往是推理模型，思考会吃掉大部分预算，正文要给够
+            "max_tokens": 300 if cand["primary"] else 1500,
+            "system": system,
+            "messages": msgs,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            cand["base_url"].rstrip("/") + "/v1/messages",
+            data=body,
+            headers={"x-api-key": cand["key"], "anthropic-version": "2023-06-01",
+                     "content-type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append("%s: %s" % (cand["name"], exc))
+            continue
+        parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
+        out = " ".join(p for p in parts if p).strip()
+        if out:
+            return out
+        errors.append("%s: empty text" % cand["name"])
+    return "LLM brain failed: " + " | ".join(errors)
 
 def script_reply(text: str, lines: list, state: dict) -> str:
     if not lines:
