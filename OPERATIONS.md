@@ -5,6 +5,7 @@
 > 版本分离：v1 原文逐字保留于 `OPERATIONS-v1.md.bak`（sha256 前 16 位 = `924354728a6a2e4f`，与 v1 建档时一致）
 > 上游 README 仍是权威功能文档（README.md，英文）；本文件只管**本地怎么跑、怎么维护**。
 > 修订记录：v2.1（16:2x 补 ASR 复核结果 + whisper 模型并发拉取记录 + bootstrap 端到端复跑 + 事故 G/H）→ v2 附录
+> 修订记录：v2.6（18:4x 第三轮回收账 + 对话台证据资产登记 + 第二轮四维复盘落盘 + token 统计口径更正）
 > 修订记录：v2.5（18:1x 新增 scripts/chat_web.py 网页对话台（扩展 upstream web.py，不改上游）+ 事故 N + 规则 14 + 纳入分支 onepisya-dev-fork）
 > 修订记录：v2.4（17:3x 复盘补 hindsight reflect 不可用边界 + 第二轮回收账 7 项 23.9 KB + hindsight 记忆库写入四条 fact）
 > 修订记录：v2.3（17:1x 会话级复盘落盘 + 会话结束环境回收账 + hindsight 记忆库写入三条 fact）
@@ -322,6 +323,11 @@ aria2 分片乱序写入，文件呈稀疏状：
 | scripts/voice-loop.py | 脚本 | 实时语音对话循环（英语训练用） | 无 |
 | scripts/asr.sh | 脚本 | 单句语音转文字 | 无 |
 | scripts/chat_web.py | 脚本 | **网页对话台**（继承 upstream web.py 的 Handler 注入对话面板，不改 upstream 任何文件） | 无 |
+| scripts/token-stats.py | 脚本 | 会话 token 统计（口径写在文件头，保证档案里的数字可复现） | 无 |
+| generations/caramel-2-female_20261218_181811.wav | 证据 | upstream `/api/generate` 路径可用（2.88 s 音频 / 2.36 s 合成） | 可重跑 API 复现则可删 |
+| generations/caramel-2-female_20261218_181824.wav | 证据 | 文字模式对话路径（5.28 s 应答） | 同上 |
+| generations/caramel-2-female_20261218_181840.wav | 证据 | 语音模式全链路 ASR→LLM→TTS（7.04 s 应答） | 同上 |
+| generations/chat_web_page.png | 证据 | 对话台与合成台同页的界面实况截图 | 无 |
 | MANUAL.md | 文档 | **面向人的使用手册**（启动/使用/实时对话/故障排查） | 无 |
 | RETRO.md | 文档 | 本次搭建复盘（16 个坑 → 根因 → 防线 → 教训） | 无 |
 | RETRO-2026-12-18-session.md | 文档 | **会话级复盘**（问题与过程 / token 效率实测 / 人类注意力门槛设计 / 知识复利与环境净化） | 无 |
@@ -361,6 +367,10 @@ aria2 分片乱序写入，文件呈稀疏状：
 uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下载器，不用时 brew uninstall）。
 
 他人会话遗留（如 /tmp 里 2026-12-05～18 的数百个文件）**不动** —— 回收只限本次自造物。
+
+**第三轮回收（2026-12-18 18:3x，第二轮复盘期间产生）**：再删 7 项 / 150 KB ——
+`__pycache__/`（项目根，2 个 .pyc，96 K）、`scripts/__pycache__/`（2 个 .pyc，48 K）、`generations/.DS_Store`（6,148 B）。
+三轮合计回收 **42 项 / 约 178 KB**。**未动**：`/private/tmp` 下 `com.sangfor.ca.*`、`copilot-*.tmp`、`hermes_rpc_*.sock`、`wiki-split`（均非本会话自造物）。
 
 **第二轮回收（2026-12-18 17:3x，hindsight 复盘期间产生）**：再删 7 项 / 23.9 KB ——
 `/tmp/reflect1.json`(114B)、`/tmp/reflect2.json`(114B)、`/tmp/reflect_payload.json`(859B)、`/tmp/reflect_payload2.json`(128B)、
