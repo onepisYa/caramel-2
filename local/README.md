@@ -21,6 +21,7 @@
 2. **不写 `.bak` / 备份旁挂文件**。历史版本交给 git（分支 `onepisya-dev-fork`）。
 3. **新增即登记**：新脚本/文档必须在 `local/docs/OPERATIONS.md` §7 文件清单里补一行（用途 + 删除条件）。
 4. **脚本路径自推导**：所有脚本用 `SCRIPT_DIR`（bash：`${BASH_SOURCE[0]}`；python：`Path(__file__).resolve().parent`）定位自己，**不写死相对深度** —— 这样 `local/` 挪位置或再加一层都不用改代码。
+5. **不在上游目录留运行残留**：脚本已设 `sys.dont_write_bytecode = True`，导入上游模块时**不在仓库根生成 `__pycache__`**；跑完脚本不要在仓库根堆临时文件。
 
 ## 常用入口
 

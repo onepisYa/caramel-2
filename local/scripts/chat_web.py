@@ -30,6 +30,7 @@ from pathlib import Path
 
 PROJ = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # 不在仓库根留 __pycache__（上游目录保持干净）
 sys.path.insert(0, str(PROJ))
 sys.path.insert(0, str(SCRIPTS))
 

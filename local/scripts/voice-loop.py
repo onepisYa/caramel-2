@@ -33,6 +33,7 @@ from pathlib import Path
 import numpy as np
 
 PROJ = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True  # 不在仓库根留 __pycache__（上游目录保持干净）
 sys.path.insert(0, str(PROJ))
 
 from caramel import SAMPLE_RATE, VOICES, CaramelEngine  # noqa: E402
