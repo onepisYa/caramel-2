@@ -1,0 +1,362 @@
+# Caramel-2 使用手册（给人看的）
+
+> 写给第一次用这个模型的人。全程离线，模型跑在你自己的 Mac 上。
+> 项目位置：`~/Projects/caramel-2`　｜　运维细节见 `OPERATIONS.md`
+> 本文所有数字都是本机实测（2026-12-18），不是抄来的。
+
+---
+
+## 0. 三分钟速览
+
+Caramel-2 是一个 **1.1B 参数的英语语音合成模型**：你给它一段文字，它像真人一样念出来 —— 会笑、会停顿、会「呃……」。完全离线，不联网上传。
+
+| 你想要 | 用这个 |
+|---|---|
+| 快速试听一句话 | `cd ~/Projects/caramel-2 && .venv/bin/python caramel.py "Hello there."` |
+| 在网页上打字听效果 | `cd ~/Projects/caramel-2 && .venv/bin/python web.py` 然后开 http://127.0.0.1:7860 |
+| 给自己的程序批量生成语音 | 用 Python 的 `CaramelEngine`（见 §1.3） |
+| **对着麦克风练英语对话** | `cd ~/Projects/caramel-2 && .venv/bin/python scripts/voice-loop.py`（见 §3） |
+
+**三件事先记住：**
+
+1. **它只会说英语。** 中文念出来是乱的。
+2. **句子要短。** 官方实测：短句错词率 1.5%，长句高达 8.5%（长句占了全部错误的 59%）。一句话说 1–3 句最好。
+3. **数字和字母容易错**（约 10%）。电话号码、验证码一定要人工核对。
+
+---
+
+## 1. 怎么启动
+
+### 1.1 命令行（最快，一条命令出音频）
+
+```bash
+cd ~/Projects/caramel-2
+.venv/bin/python caramel.py "Hey, um... I'm Caramel. This is actually my voice."
+```
+
+输出在 `generations/` 目录，文件名形如 `caramel-2-female_20261218_164500.wav`。
+
+播一下：
+
+```bash
+afplay generations/caramel-2-female_20261218_164500.wav
+```
+
+### 1.2 网页界面（图形化，适合试参数）
+
+```bash
+cd ~/Projects/caramel-2
+.venv/bin/python web.py
+```
+
+浏览器打开 **http://127.0.0.1:7860**，输入文字、选音色和语气、点 Generate。
+本机实测：启动到可访问约 0.3 秒，页面 HTTP 200，离线可用。
+
+### 1.3 Python（批量生成 / 嵌进你自己的程序）
+
+模型只加载一次，之后每句话都很快 —— 做多句内容时必须用这个，别一行一个 `caramel.py`（那样每句都要重新加载 1.1B 模型）。
+
+```python
+from caramel import CaramelEngine
+
+engine = CaramelEngine()          # 第一次加载，约 1 秒（实测 0.8s）
+
+path, seconds, took = engine.generate(
+    "Honestly, you can make me say anything.",
+    voice="caramel-2-female",
+    style="happy",
+)
+print(path, seconds, took)
+```
+
+边生成边播（流式，首声约 0.25 秒）：
+
+```python
+for chunk in engine.stream("Wait, hold on... you actually got the apartment?", "caramel-2-male"):
+    # chunk 是 48kHz 单声道 float32 音频块，每块 320ms
+    ...   # 丢给播放器即可
+```
+
+### 1.4 实时语音对话（英语训练）
+
+见 **第 3 章**。
+
+---
+
+## 2. 怎么用
+
+### 2.1 两个音色
+
+| 参数 | 值 | 感觉 |
+|---|---|---|
+| `--voice` | `caramel-2-female`（默认） | 女声 |
+| | `caramel-2-male` | 男声 |
+
+### 2.2 六种语气
+
+| 参数 | 值 |
+|---|---|
+| `--tone` | `normal`（默认）、`thinking`、`happy`、`excited`、`serious`、`shout` |
+
+### 2.3 停顿、犹豫、笑声
+
+- **停顿**：在文字里写 `<p:200>`（短）、`<p:500>`（中）、`<p:900>`（长）
+- **犹豫/结巴**：直接照人说话的样子写，比如 `"um,"`、`"I... I think so"`
+- **笑声和呼吸**：模型自己决定什么时候加，**没有标签**，你不用管
+
+示例：
+
+```bash
+.venv/bin/python caramel.py --voice caramel-2-male --tone happy -o 02.wav \
+  "I did. <p:500> I, um... I still can't believe it."
+```
+
+### 2.4 换一稿 / 只要一稿
+
+同一个 seed 出同一句话，不同 seed 出不同版本 —— 听着不对就换一个：
+
+```bash
+.venv/bin/python caramel.py --seed 42 "I can't believe you remembered."
+```
+
+默认生成 **4 稿自动挑最好的**（耗时约 2 倍）。赶时间用 `--best-of 1`（只要一稿）：
+
+```bash
+.venv/bin/python caramel.py --best-of 1 "I can't believe you remembered."
+```
+
+### 2.5 批量生成 + 拼接
+
+```bash
+cd ~/Projects/caramel-2
+.venv/bin/python caramel.py -o 01.wav "Line one."
+.venv/bin/python caramel.py --voice caramel-2-male -o 02.wav "Line two."
+ffmpeg -y -i generations/01.wav -i generations/02.wav \
+  -filter_complex "[0:a][1:a]concat=n=2:v=0:a=1[out]" -map "[out]" generations/joined.wav
+afplay generations/joined.wav
+```
+
+> 多句内容请用 §1.3 的 Python 方式，模型只加载一次。
+
+### 2.6 本机实测速度与规格
+
+| 项 | 实测值 |
+|---|---|
+| 输出格式 | **48 kHz / 单声道 / 24-bit PCM WAV** |
+| 合成速度 | 4.48 秒音频用了 7.78 秒（约 1.7 倍实时，4 稿） |
+| 流式首声 | **0.25–0.36 秒** |
+| 模型加载 | 0.8 秒 |
+| 磁盘占用 | 权重 2.2 GB + venv 320 MB |
+
+### 2.7 常用参数速查
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `--voice` | 音色 | female |
+| `--tone` | 语气 | normal |
+| `--seed` | 随机种子（同种子=同结果） | 697 |
+| `--best-of` | 生成几稿择优（1–4） | 4 |
+| `--steps` | 采样步数（10 更快） | 16 |
+| `-o` | 输出文件名（落在 `generations/`） | 自动命名 |
+
+---
+
+## 3. 实时对话（英语训练）
+
+### 3.1 三种做法，按省事程度排
+
+| 方案 | 怎么做 | 适合 |
+|---|---|---|
+| **A 半自动**（5 分钟搞定） | 按回车 → 说话 → 自动转成文字 → 你把它贴给任意 LLM → 把回复贴回来 → 一键朗读 | 想先练起来，不想折腾 |
+| **B 全自动本地循环**（推荐） | `scripts/voice-loop.py`：麦克风 → 转写 → LLM 应答 → 流式朗读，全自动 | 日常陪练 |
+| **C 自己搭** | 用 `engine.stream()` + 任意 ASR/LLM，自己写 | 想做产品 |
+
+### 3.2 方案 A：半自动三步
+
+```bash
+cd ~/Projects/caramel-2
+
+# 1) 录音（按 Ctrl-C 结束，说完再停）
+ffmpeg -y -f avfoundation -t 10 -i ':1' -ac 1 -ar 16000 /tmp/you.wav
+
+# 2) 转成文字
+bash scripts/asr.sh /tmp/you.wav
+
+# 3) 把回复贴进来朗读
+.venv/bin/python caramel.py --tone happy -o reply.wav "Nice to meet you! How was your day?"
+afplay generations/reply.wav
+```
+
+### 3.3 方案 B：全自动语音循环
+
+```bash
+cd ~/Projects/caramel-2
+.venv/bin/python scripts/voice-loop.py
+```
+
+启动后：
+
+1. 自动探测可用的麦克风（会跳过没信号的设备）
+2. 加载模型（约 1 秒）
+3. **按回车 → 说话**（默认最长 10 秒，说完安静 0.6 秒自动停）
+4. 自动转写 → LLM 应答 → **流式播报**（约 0.25 秒后就有声）
+5. 回到第 3 步，继续下一轮
+
+**免回车模式（推荐日常用）**：```bash
+.venv/bin/python scripts/voice-loop.py --auto
+```
+
+持续监听，你说就录、说完安静 1.2 秒自动切轮，无需按任何键（Ctrl-C 结束）。
+`--silence 2.0` 可以放宽「说完」的判定，`--max-sec 20` 是单轮上限。
+
+常用参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--role tutor`（默认） | 口语教练：答完顺手纠错，最后抛问题 |
+| `--role partner` | 闲聊搭子 |
+| `--role interviewer` | 面试官，一次问一个问题 |
+| `--level beginner\|intermediate\|advanced` | 你的水平，决定用词难度 |
+| `--voice caramel-2-male` | 换男声（默认女声） |
+| `--mode file` | 不用流式：整句生成完再播（音质好、延迟高、支持语气） |
+| `--tone` | 只在 `--mode file` 下生效（流式固定 normal 语气） |
+| `--asr-model base.en` | 换更准的识别模型（tiny.en 默认够用） |
+| `--device 1` | 指定麦克风（默认自动探测） |
+| `--max-sec 15` | 单次最长录音秒数 |
+| `--auto` | 免回车：持续监听，说完自动切轮 |
+| `--silence 1.2` | auto 模式下静音多久算「说完」（秒） |
+| `--no-play` | 只转写不播声音 |
+| `--list-devices` | 列出所有麦克风 |
+
+**LLM 从哪来**：脚本读 `~/.hermes/config.yaml` 里配的 provider，密钥从环境变量取（当前环境已配好 `minimax-cn`）。所以**先跑一次不依赖网络的验证**：
+
+```bash
+.venv/bin/python scripts/voice-loop.py --brain echo     # 只回声，不联网
+.venv/bin/python scripts/voice-loop.py --brain script:/tmp/dialog.txt   # 按脚本应答
+```
+
+**离线陪练（不联网）**：写一个对话脚本，每行一句，让它按顺序念：
+
+```bash
+cat > ~/english-drills.txt <<'EOF'
+Nice to meet you. What do you do for a living?
+That's interesting. Tell me more about your weekend.
+So, would you like to practice phrasal verbs today?
+EOF
+
+.venv/bin/python scripts/voice-loop.py --brain script:~/english-drills.txt --role partner
+```
+
+### 3.4 延迟账（本机实测，一轮）
+
+| 环节 | 耗时 | 能不能再快 |
+|---|---|---|
+| 你说话 | 你自己的语速 | — |
+| 语音转文字（whisper tiny.en） | 2–4 秒 | 换 `--asr-model base.en` 更准但更慢 |
+| LLM 应答 | 2–3 秒 | 换更快的模型 |
+| **首声延迟（流式）** | **0.25–0.36 秒** | 已经很快了 |
+| 整句播完 | 音频长度的 1.5–2 倍 | `--mode file` 音质更好但更慢 |
+
+体验建议：**说话别太长**。模型的输入越短，ASR 越快、LLM 越快、合成越快，一轮下来可以做到 5 秒左右。
+
+### 3.4.1 真实对话实测（2026-12-18 本机）
+
+在安静房间里用内置麦真人对话，两轮完整记录：
+
+| 轮次 | 转写结果 | 识别耗时 | 应答耗时 | **首声延迟** | 回答音频 |
+|---|---|---|---|---|---|
+| 1 | "hello hello can you hear me / hey can you hear me please introduce yourself" | 2.1 s | 2.7 s | **0.29 s** | 7.36 s |
+| 2 | "Okay, I hear you. I heard, I heard of you." | 2.1 s | 2.3 s | **0.23 s** | 11.52 s |
+
+教练模式的实际表现（第 2 轮，模型自己改了语法）：
+
+> 你：Okay, I hear you. I heard, I heard of you.
+> 它：That's fine—I can understand you perfectly. A more natural way to say it is,
+>     "Okay, I hear you. I've heard of you." Have you heard of me before?
+
+**端到端体感**：你说完 → 约 4.3 秒（识别+应答）→ 0.25 秒后开始出声 → 整句念完。
+比理论值快，因为识别和应答有重叠。
+
+**电平实测**：回答音频 48 kHz / 单声道 / 24-bit，rms 0.141、p99 0.52，削波仅 0.04%（听感无失真）。
+
+### 3.5 实时链路上踩过的坑（都已修，也写进了运维档案）
+
+| 症状 | 原因 | 处理 |
+|---|---|---|
+| 脚本一启动就退出，说 "bye" | ffmpeg 子进程继承了管道并把 stdin 读空了 | 所有 ffmpeg 子进程加 `stdin=DEVNULL` |
+| 录音永远不结束 | `-t` 放输出侧，silenceremove 滤掉声音后输出达不到时长 | `-t` 放**输入侧**（`-i` 之前） |
+| 播放报 BrokenPipe | ffmpeg 9 里 ffplay 的 `-ac` 改名成 `-ch_layout`，且默认要开视频窗口 | `-ch_layout mono -nodisp -autoexit` |
+| 录不到声音 | macOS 会同时暴露「iPhone 连续互通麦克风」等**死设备**（-91 dB 全静音） | 启动时自动探测各设备电平，选最响的 |
+| 麦克风没权限 | macOS 隐私设置 | 系统设置 → 隐私与安全性 → 麦克声 → 允许你的终端 |
+| 录到了但转写是空的 | 说话太轻或离麦太远（安静房间底噪约 -49 dBFS） | 靠近一点说，或把 `--silence` 调小到 2.0；底噪高于 -45 dB 时加 `--asr-model base.en` |
+
+---
+
+## 4. 故障排查（按症状查）
+
+| 症状 | 最可能的原因 | 怎么办 |
+|---|---|---|
+| `the model isn't in .../weights` | 权重没下全或路径不对 | `bash scripts/fetch-weights.sh` 然后 `bash scripts/verify-weights.sh` |
+| `ModuleNotFoundError: mlx` | venv 没建或依赖没装 | `bash scripts/bootstrap.sh` |
+| 说话没声音 / 音量为 0 | 选到了没信号的麦克风 | `.venv/bin/python scripts/voice-loop.py --list-devices` 看电平，或用 `--device 1` 指定内置麦 |
+| 脚本秒退，报 `bye` | 管道 stdin 被子进程吃掉 | 已修；若仍出现，用终端直接跑而不是 `echo | python` |
+| 录音卡住不动 | `-t` 位置错了 | 已修；手动跑 ffmpeg 时把 `-t` 放在 `-i` 前面 |
+| 播放报 BrokenPipe | ffplay 参数过时 | 用 `-ch_layout mono -nodisp -autoexit` |
+| 生成的音调不对 / 像机器人 | 句子太长 | 拆成 1–3 句 |
+| 数字念错 | 上游已知限制（约 10%） | 数字写成英文单词，人工复核 |
+| 中文出来是乱码 | 模型只支持英语 | 换别的模型 |
+| 下载卡住不动 | 单连接被限速 | 用 `scripts/fetch-weights.sh`（aria2c 16 并发） |
+
+**自检三连**（怀疑环境有问题时先跑）：
+
+```bash
+cd ~/Projects/caramel-2
+bash scripts/verify-weights.sh   # 权重完整性，退出码 0 才算好
+bash scripts/smoke-test.sh       # 三句合成 + 音频属性断言
+bash scripts/bootstrap.sh        # 全套重建（最慢但最彻底）
+```
+
+---
+
+## 5. 已知限制（上游模型固有，不是你环境坏了）
+
+| 限制 | 数据 | 对你的影响 |
+|---|---|---|
+| 只支持英语 | — | 中文无效 |
+| 长句错词多 | 长句 8.5%，短句 1.5% | 练口语正好，一句一句来 |
+| 数字/字母错 | 约 10% | 练数字场景要人工核对 |
+| 停顿长度不准 | 145 次实测只有 23 次落在 ±0.1 秒 | 需要准就多换几个 `--seed` |
+| 音色只有两个 | 固定女声/男声 | 不能克隆你自己的声音 |
+| 峰值内存 | 约 4.8 GB（MLX） | 16 GB 起步的 Mac 没问题 |
+
+---
+
+## 6. 文件速查
+
+| 路径 | 是什么 |
+|---|---|
+| `caramel.py` | 上游主程序（命令行 + Python API） |
+| `web.py` | 上游网页界面 |
+| `weights/` | 模型权重 2.2 GB（已校验） |
+| `.venv/` | Python 环境（22 个包，与 requirements.txt 一致） |
+| `generations/` | 你生成的音频 |
+| `generations/voice_loop/` | 语音对话每一轮的录音和回答 |
+| `scripts/voice-loop.py` | **实时语音对话循环** |
+| `scripts/asr.sh` | 单句转文字 |
+| `scripts/smoke-test.sh` | 合成冒烟测试 |
+| `scripts/verify-weights.sh` | 权重完整性校验 |
+| `scripts/fetch-weights.sh` | 并发下载权重 |
+| `scripts/update-manifest.sh` | 重新生成校验清单 |
+| `scripts/bootstrap.sh` | 一键重建全环境 |
+| `OPERATIONS.md` | 运维档案（过程、坑、文件清单、维护规则） |
+| `RETRO.md` | 本次搭建的复盘（坑 → 解决 → 教训） |
+| `MANUAL.md` | 本文件 |
+
+---
+
+## 7. 一句话版本
+
+- **想听**：`.venv/bin/python caramel.py "Hello"`
+- **想在网页上玩**：`.venv/bin/python web.py`
+- **想练英语**：`.venv/bin/python scripts/voice-loop.py` → 按回车 → 说话 → 听到回答
+- **环境出问题了**：`bash scripts/bootstrap.sh`

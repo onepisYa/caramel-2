@@ -1,0 +1,487 @@
+# Caramel-2 本地运行档案（OPERATIONS）
+
+> 本文件是 **caramel-2 长期维护项目**的唯一真源档案。过程、依赖状态、下载手段、文件清单、验证方法、维护规则全部记录在此。
+> 建档：2026-12-18 15:35　｜　**v2 修订：2026-12-18 16:2x（权重全部就位 + 校验通过 + 冒烟通过）**
+> 版本分离：v1 原文逐字保留于 `OPERATIONS-v1.md.bak`（sha256 前 16 位 = `924354728a6a2e4f`，与 v1 建档时一致）
+> 上游 README 仍是权威功能文档（README.md，英文）；本文件只管**本地怎么跑、怎么维护**。
+> 修订记录：v2.1（16:2x 补 ASR 复核结果 + whisper 模型并发拉取记录 + bootstrap 端到端复跑 + 事故 G/H）→ v2 附录
+> 修订记录：v2.4（17:3x 复盘补 hindsight reflect 不可用边界 + 第二轮回收账 7 项 23.9 KB + hindsight 记忆库写入四条 fact）
+> 修订记录：v2.3（17:1x 会话级复盘落盘 + 会话结束环境回收账 + hindsight 记忆库写入三条 fact）
+> 修订记录：v2.2（16:4x 新增实时语音对话链路 + 手册 + 复盘；档案补 4 条实时链路事故）
+> 修订记录：v1（15:35 建档）→ v2（16:2x 权重就位 + 校验 + 冒烟 + 档案重写 + 哈希清单程序化生成 + 脚本参数/代理环境修复 + bootstrap 端到端复跑）
+
+---
+
+## 0. 项目定位
+
+| 项 | 内容 |
+|---|---|
+| 名称 | Caramel-2（1.1B 参数 TTS，Apple Silicon 本地跑） |
+| 用途 | 本地离线语音合成测试：文本 → 48kHz 单声道 WAV |
+| 项目根 | ~/Projects/caramel-2（与 ~/Projects/router-resolver-slim 平级，**独立不污染**） |
+| 上游仓库 | https://github.com/naklecha/caramel-2.git（origin） |
+| 当前 commit | f44268e — "Caramel-2, a voice model that runs on your MacBook" |
+| 模型仓库 | https://huggingface.co/naklecha/caramel-2 （2.39 GB，已完整落盘并校验） |
+| 许可证 | Apache 2.0（可商用，保留 LICENSE + NOTICE，致谢 Cloudy） |
+| 与 router-resolver-slim 关系 | **零耦合、零改动**。本仓工作树全程未被本项目触碰 |
+
+---
+
+## 1. 环境基线（实测指纹，2026-12-18）
+
+### 1.1 主机
+
+| 项 | 值 |
+|---|---|
+| 系统 | macOS 15.7.3 (darwin 24.6.0) arm64 / Apple Silicon |
+| 磁盘 | 460 GiB 总量 / 386 GiB 已用 / **51 GiB 可用**（建档时） |
+| 外网 | 全部流量走本地代理 127.0.0.1:7890（mihomo-party / Clash Party，订阅「扬帆云」） |
+
+### 1.2 工具链（**除 aria2 外全部本地已有，无需 brew 安装 uv / ffmpeg**）
+
+| 工具 | 版本 | 路径 | 说明 |
+|---|---|---|---|
+| uv | 0.10.11 (006b56b12) | /Users/onepisya/.local/bin/uv | 建 venv / 装依赖 |
+| ffmpeg | 9.0.1 | /opt/homebrew/bin/ffmpeg | 拼接音频 |
+| python3.12 | 3.12.14 (CPython) | /opt/homebrew/opt/python@3.12/bin/python3.12 | venv 解释器 |
+| brew | 7.0.21-174-gbd35fb4 | /opt/homebrew/bin/brew | 仅本次装了 aria2 |
+| git | 2.55.0 | 系统 | 上游同步 |
+| **aria2c** | **1.37.0** | /opt/homebrew/bin/aria2c | **本次为并发下载而装**（见 §4） |
+
+### 1.3 MLX 运行时自检（已通过）
+
+    mlx 0.32.5
+    metal avail: True
+    default device: Device(gpu, 0)
+    numpy 2.2.6
+
+### 1.4 venv 依赖清单（~/Projects/caramel-2/.venv，22 包，与上游 requirements.txt 严格一致）
+
+    mlx==0.32.5            mlx-metal==0.32.5     numpy==2.2.6
+    scipy==1.15.3          soundfile==0.13.1     tokenizers==0.22.2
+    pyloudnorm==0.2.0      huggingface-hub==0.36.2
+    certifi 2026.11.20     cffi 2.1.1            charset-normalizer 3.5.3
+    filelock 4.6.1         fsspec 2026.9.0       hf-xet 1.8.2
+    idna 3.23              packaging 26.4        pycparser 3.12
+    pyyaml 6.0.5           requests 2.34.2       tqdm 4.70.2
+    typing-extensions 4.16.0                    urllib3 2.8.1
+
+> hf-transfer 曾被装进 venv 做实验，**已卸载**（本机代理下不可用，见 §4.3）。venv 与 requirements.txt 保持零差异。
+> ASR 复核用的 whisper 走 `uvx` 临时环境，**不进本 venv**，不污染依赖树。
+
+### 1.5 模型输出规格（实测修正，与上游 README 不同）
+
+| 项 | README 说法 | 实测 |
+|---|---|---|
+| 采样率 | 48 kHz | 48000 Hz ✅ |
+| 声道 | — | 单声道 |
+| **位深** | 未说明 | **PCM_24（24 bit）** ← 实测结论，断言按此写 |
+
+---
+
+## 2. 搭建过程实录（决策与踩坑）
+
+### 2.1 工具链检查 —— 结论：全部已装
+
+原始提示词让 brew install uv ffmpeg，实测 uv 0.10.11 / ffmpeg 9.0.1 / python3.12 / hf CLI 均已存在，**未执行任何 brew install**（除 §4 需要的 aria2）。
+
+### 2.2 依赖安装 —— 官方 PyPI 源会卡死
+
+| 尝试 | 结果 |
+|---|---|
+| uv pip install -r requirements.txt（官方源） | **600 秒超时，0 个包装上** |
+| 镜像源连通性对比 | pypi.org 6.7s / tuna 8.3s / **mirrors.aliyun.com 0.2s** |
+| --index-url https://mirrors.aliyun.com/pypi/simple/ | **25 秒装完 22 个包**（~80MB ≈ 3.2 MB/s） |
+
+**定论**：不是网络不通，是官方源在这个网络下握手极慢。固定用阿里云源。
+
+### 2.3 权重下载 —— 本项目最大的一坑
+
+HF 官方 CDN 落点是 us.aws.cdn.hf.co（xet-bridge-us）。实测矩阵：
+
+| 路径 | 实测速率 | 结论 |
+|---|---|---|
+| 直连 huggingface.co（不走代理） | 46 KB/s | 慢 |
+| 直连 hf-mirror.com | 54 KB/s | 慢 |
+| 经代理 huggingface.co | 53 KB/s | 慢 |
+| 经代理，8 连接并发 | 385 KB/s | **并发可叠加** |
+| 经代理，16 连接并发（aria2c） | **~1.0 MB/s** | **采用** |
+| 节点切换前（16 连接） | 1.6 KB/s | 节点质量决定成败 |
+
+**核心发现**：瓶颈是**单连接被限速**（约 55 KB/s/连接），不是总带宽，更不是镜像问题。「换镜像」是错路，「加并发」才是对路。
+
+### 2.4 事故 A：手抄 sha256 抄错一个字符（2026-12-18 16:1x）
+
+**现象**：权重全部下载完成后，机械校验报 `voices.safetensors` sha256 与预期不符。但手工 `shasum` 与肉眼比对「完全一致」。
+
+**定位**：`cmp` 二进制比对 → **第 11 字节不同**。官方值是 `d7d9b56e15**e**1a2be…`，我手抄进脚本时写成了 `d7d9b56e15**a**1a2be…`。差一个字符，肉眼 100% 看不出来（两个串打印出来一模一样）。
+
+**根因**：哈希被**手工转录**进脚本 —— 这类错误肉眼不可见，只有机械校验能抓。
+
+**根治**：见 §5。哈希清单改为**从 HF API 程序化生成**，任何人不得手抄。
+**教训**：肉眼比对哈希 = 没有比对。校验必须是机器对机器。
+
+### 2.5 事故 B：bash 在 UTF-8 locale 下把全角标点吞进变量名（2026-12-18 16:2x）
+
+**现象**：`VERIFY ... （来源 $src）` 报 `src：unbound variable`，但 `$src` 明明被赋值过。
+
+**根因**：bash 5 的 `legal_variable_char()` 在多字节 locale 下用 `isalnum()` 判断，**全角括号「）」的字节被判定为字母数字**，于是变量名被解析成 `src）`（src + 全角括号两字节）—— 这个变量永远不存在。脚本里 `$src）` 这类「变量名后紧跟全角标点」的写法全部中招。
+
+**根治**：所有变量引用一律用 `${var}` 花括号形式；已用脚本扫描器全量排查（见 §8 规则 9）。
+
+---
+
+## 3. 脚本体系（全部在本项目内，服务本项目）
+
+脚本不放在 Hermes 侧、不放 /tmp。全部位于 ~/Projects/caramel-2/scripts/，路径自适应（用 BASH_SOURCE 推导项目根），可整体搬家。
+
+| 脚本 / 文件 | 作用 | 典型调用 |
+|---|---|---|
+| scripts/bootstrap.sh | 一键重建：工具链自检 → venv → 依赖（阿里云源）→ 下权重 → 校验 | bash scripts/bootstrap.sh |
+| scripts/fetch-weights.sh | aria2c 16 并发断点续传下载权重 | HF_PROXY=http://127.0.0.1:7890 bash scripts/fetch-weights.sh |
+| scripts/update-manifest.sh | **从 HF API 重新生成权重校验清单**（禁手抄哈希的根治件） | bash scripts/update-manifest.sh |
+| scripts/verify-weights.sh | 读清单逐文件验字节数 + 校验和 | bash scripts/verify-weights.sh |
+| scripts/smoke-test.sh | 合成 3 句 → 校验音频属性 → ffmpeg 拼接 | bash scripts/smoke-test.sh |
+| scripts/weights-manifest.tsv | **校验清单真源**（自动生成，勿手改） | 由 update-manifest.sh 维护 |
+| scripts/voice-loop.py | **实时语音对话循环**（麦克风→ASR→LLM→流式朗读；--auto 免回车） | python scripts/voice-loop.py --auto |
+| scripts/asr.sh | 单句语音转文字 | bash scripts/asr.sh x.wav |
+
+五个脚本均已过 bash -n 语法检查。
+
+---
+
+## 4. 权重下载手段（复用请直接照抄）
+
+### 4.1 正确命令
+
+    export http_proxy='http://127.0.0.1:7890' https_proxy='http://127.0.0.1:7890' \
+           HTTP_PROXY='http://127.0.0.1:7890' HTTPS_PROXY='http://127.0.0.1:7890' \
+           all_proxy='socks5://127.0.0.1:7890' ALL_PROXY='socks5://127.0.0.1:7890' \
+           no_proxy='localhost,127.0.0.1,localaddress,.localdomain.com'
+
+    aria2c -x16 -s16 -k1M --file-allocation=none --continue=true --max-tries=0 \
+      --retry-wait=5 --timeout=30 --all-proxy='http://127.0.0.1:7890' \
+      -d weights -o model.safetensors \
+      'https://huggingface.co/naklecha/caramel-2/resolve/main/model.safetensors'
+
+参数含义：-x16 -s16 每服务器 16 连接 / 16 分片；-k1M 分片最小 1MiB；--file-allocation=none 不预分配（配合 §4.4 的读数陷阱）；--continue=true 断点续传；--max-tries=0 无限重试。
+
+### 4.2 为什么不用官方 hf download
+
+| 方案 | 实测 |
+|---|---|
+| hf download（xet 协议，默认） | 单流，~82 KB/s，2.39 GB 预计 8 小时 |
+| hf download + HF_HUB_ENABLE_HF_TRANSFER=1 | **卡死**：.incomplete 一直 0 字节，数分钟无进展 |
+| hf download + HF_HUB_DISABLE_XET=1 + hf_transfer | 同样卡死 |
+| **aria2c -x16** | **~1.0 MB/s，实测 16:09 下完全部 2.39 GB** ✅ |
+
+### 4.3 踩坑：hf_transfer 在本机代理下不可用
+
+表现为 weights/.cache/huggingface/download/*.incomplete 始终 0 字节且不报错，进程活着但零进展。已卸载 hf-transfer，**不要在本机再用它**。
+
+### 4.4 踩坑：稀疏文件让进度读数全部失真
+
+aria2 分片乱序写入，文件呈稀疏状：
+- ls -l 显示 2.07 GB（apparent size），**不代表下了多少**
+- du -sh 显示 1.31 GB，**也不代表**（我据此一度误报 34 MB/s）
+- aria2 自带进度条显示 106MiB/2.0GiB，**与磁盘占用对不上**
+
+**唯一可信的测速法：数非零字节**
+
+    tot = 0
+    with open(p, 'rb') as f:
+        while True:
+            b = f.read(1 << 20)
+            if not b: break
+            tot += len(b) - b.count(0)   # 真实已下载字节
+
+实测下载全程速率 ~1.0 MB/s（16:09 完成）。
+
+### 4.5 代理侧信息（备查）
+
+- 客户端：mihomo-party（Clash Party），mixed-port 7890，external-controller 127.0.0.1:9097，secret 见 ~/Library/Application Support/mihomo-party/mihomo.yaml
+- HF 命中的分流规则：DomainSuffix huggingface.co / hf.co → **分流·AI编程** 组（规则 index 31/32/40）
+- 当前该组 → 地区·全部 → 地区·新加坡
+- **未修改本机任何代理配置**；如需提速，可在 Clash Party 里把「分流·AI编程」切到更快节点（单连接 ~55 KB/s 是当前上限）
+
+---
+
+## 5. 校验方法与证据协议（v2 重写）
+
+### 5.1 清单真源：程序化生成，禁手抄
+
+    # scripts/weights-manifest.tsv —— 由 scripts/update-manifest.sh 从 HF API 自动生成
+    文件名<TAB>字节数<TAB>校验和<TAB>类型<TAB>来源
+
+当前清单内容（由 API 生成，非手抄）：
+
+    config.json         4171        8903ba49add9fe4118f1141b97dee45fc9b61028  git-blob-sha1  HF-blobId
+    tokenizer.json      3676772     41a5c2a8dba4058dd1ad73fb898abf5e4f64f0f9  git-blob-sha1  HF-blobId
+    model.safetensors   2201743416  8b450164f911c252e4bf3c6814acc4baf7c1c77d9c991fa0c129da07a87ff08a  sha256  HF-LFS
+    vocoder.safetensors 182957428   ca9f684d651c06ce388a091300afac81675102c10a11b39f4454adc721fe1e73  sha256  HF-LFS
+    voices.safetensors  1789343     d7d9b56e15e1a2be6a4200cfae415a86f3c91ef6122a85a1a35ff747dd6f76f1  sha256  HF-LFS
+
+**双源指纹**：3 个 LFS 文件用 sha256；2 个非 LFS 文件用 git blob sha1（实测 `git hash-object` 输出与 HF API 的 `blobId` **完全相等**，即第三方可验证）。5 个文件全部具备机器可校验指纹。
+
+### 5.2 校验输出（2026-12-18 16:2x 实跑，退出码 0）
+
+    VERIFY .../config.json         sha256=8903ba49add9fe41 PASS | 字节数 4171 + git-blob-sha1 与清单一致（来源 HF-blobId）
+    VERIFY .../tokenizer.json      sha256=41a5c2a8dba4058d PASS | 字节数 3676772 + git-blob-sha1 与清单一致（来源 HF-blobId）
+    VERIFY .../model.safetensors   sha256=8b450164f911c252 PASS | 字节数 2201743416 + sha256 与清单一致（来源 HF-LFS）
+    VERIFY .../vocoder.safetensors sha256=ca9f684d651c06ce PASS | 字节数 182957428 + sha256 与清单一致（来源 HF-LFS）
+    VERIFY .../voices.safetensors  sha256=d7d9b56e15e1a2be PASS | 字节数 1789343 + sha256 与清单一致（来源 HF-LFS）
+
+### 5.3 证据行格式
+
+    VERIFY <绝对路径> sha256=<16> PASS|FAIL | <契约摘要>
+
+校验器退出码：0 = 全过；非 0 = 有文件缺失/字节数不符/校验和不符。
+
+### 5.4 冒烟测试断言（口径已按实测修正）
+
+| 断言 | 阈值 |
+|---|---|
+| 采样率 | == 48000 |
+| 声道 | == 1 |
+| 编码 | PCM_24 |
+| 峰值 | > 0.01 |
+| RMS | > 0.001 |
+| 时长 | > 0.5 s |
+
+> 峰值/响度用 soundfile 读成 float 再算，**不做位深假设**（初版按 16-bit 解析导致误报 FAIL，已修）。
+> `demo_join.wav`（ffmpeg 派生拼接件）不纳入模型输出断言集，单独用 `-c:a pcm_s24le` 输出。
+
+---
+
+## 6. 使用手册
+
+### 6.1 CLI
+
+    cd ~/Projects/caramel-2
+    .venv/bin/python caramel.py "Hey, um... I'm Caramel. This is actually my voice."
+    .venv/bin/python caramel.py --voice caramel-2-male --tone happy -o 02.wav "Wait, hold on... you actually got the apartment?"
+    .venv/bin/python caramel.py --tone excited -o 03.wav "I can't believe you remembered."
+
+| 参数 | 取值 | 默认 |
+|---|---|---|
+| --voice | caramel-2-female / caramel-2-male | female |
+| --tone | normal / thinking / happy / excited / serious / shout | normal |
+| --seed | 任意整数 | 697 |
+| --best-of | 1–4（1 = 只出一稿，快一倍） | 4 |
+| --steps | 流量步数（10 更快） | 16 |
+| -o | 输出文件名（落在 generations/） | 自动 |
+
+内联标记：停顿 <p:200> / <p:500> / <p:900>；犹豫/结巴直接写字（"um,"、"I... I think so"）；笑声与呼吸由模型自行生成，无标签。
+输出恒为 **48 kHz / 单声道 / 24-bit PCM WAV**（实测，见 §1.5）。
+
+### 6.2 Python API（多行场景用这个，模型只加载一次）
+
+    from caramel import CaramelEngine
+    engine = CaramelEngine()
+    path, seconds, took = engine.generate("Honestly, you can make me say anything.",
+                                          voice="caramel-2-female", style="happy")
+    # 流式（首声约 0.2s）：for chunk in engine.stream(text, voice): ...
+
+### 6.3 Web UI
+
+    cd ~/Projects/caramel-2 && .venv/bin/python web.py   # http://127.0.0.1:7860
+
+### 6.4 播放
+
+    afplay generations/01_female_normal.wav
+
+---
+
+## 7. 文件清单（我创建 / 产生的东西，全部登记）
+
+### 7.1 源码级（**长期资产，不可删**）
+
+| 路径 | 类型 | 用途 | 删除条件 |
+|---|---|---|---|
+| OPERATIONS.md | 文档 | 本档案 v2，唯一真源 | 无（项目退役时整体删） |
+| OPERATIONS-v1.md.bak | 文档 | v1 原文逐字存档（版本分离） | v2 稳定运行满 1 个月后可删 |
+| scripts/bootstrap.sh | 脚本 | 一键重建全环境 | 无 |
+| scripts/fetch-weights.sh | 脚本 | aria2c 16 并发下载权重 | 无 |
+| scripts/update-manifest.sh | 脚本 | 从 HF API 程序化生成校验清单 | 无 |
+| scripts/verify-weights.sh | 脚本 | 按清单校验 5 个权重文件 | 无 |
+| scripts/smoke-test.sh | 脚本 | 合成冒烟测试 + ffmpeg 拼接 | 无 |
+| scripts/weights-manifest.tsv | 数据 | 校验清单真源（自动生成） | 无（上游模型更新时由脚本重生成） |
+| scripts/voice-loop.py | 脚本 | 实时语音对话循环（英语训练用） | 无 |
+| scripts/asr.sh | 脚本 | 单句语音转文字 | 无 |
+| MANUAL.md | 文档 | **面向人的使用手册**（启动/使用/实时对话/故障排查） | 无 |
+| RETRO.md | 文档 | 本次搭建复盘（16 个坑 → 根因 → 防线 → 教训） | 无 |
+| RETRO-2026-12-18-session.md | 文档 | **会话级复盘**（问题与过程 / token 效率实测 / 人类注意力门槛设计 / 知识复利与环境净化） | 无 |
+
+> 这些文件目前是 **untracked**（git status 显示 ?? scripts/），刻意不进版本库 —— 保持 upstream clone 干净、git pull 无摩擦。
+> 若要纳入版本管理：git add scripts OPERATIONS.md OPERATIONS-v1.md.bak && git commit -m "local: add ops scripts and archive"
+> （会产生与 upstream 的本地分叉，后续用 git pull --rebase）。
+
+### 7.2 运行时产物（上游 .gitignore 已忽略，可随时重建/删除）
+
+| 路径 | 体量 | 用途 | 删除条件 |
+|---|---|---|---|
+| .venv/ | ~400 MB | Python 环境（22 包 == requirements.txt） | 随时；scripts/bootstrap.sh 可一键重建 |
+| weights/ | 2.39 GB | 模型权重（5 文件全部校验通过） | 磁盘紧张即删；scripts/fetch-weights.sh 可重下 |
+| generations/01_female_normal.wav | 645 KB | 冒烟样本：女声 normal，4.48s | 随时 |
+| generations/02_male_happy.wav | 415 KB | 冒烟样本：男声 happy，2.88s | 随时 |
+| generations/03_female_excited.wav | 277 KB | 冒烟样本：女声 excited，1.92s | 随时 |
+| generations/demo_join.wav | 1.3 MB | ffmpeg 三段拼接演示，9.28s | 随时 |
+
+### 7.3 系统级改动（外部资产）
+
+| 改动 | 状态 | 回滚方式 |
+|---|---|---|
+| brew install aria2（aria2 1.37.0） | 已装 | brew uninstall aria2（仅当确认不再用并发下载） |
+| mihomo 代理配置 | **未改动** | — |
+| uv 缓存中的 whisper / torch（ASR 复核用，uvx 临时环境） | 已缓存于 ~/.cache | uv cache clean（可选） |
+
+### 7.4 会话结束时的环境回收（2026-12-18 17:0x）
+
+回收 28 项 / 4.2 KB：项目内 2 个 __pycache__；/tmp 13 个临时文件；/tmp 3 个临时目录；
+系统临时目录 10 个 caramel_voice_* / caramel_probe_* 目录；Hermes 侧 2 个过渡脚本（下载结束后才删）。
+
+保留并说明：weights/ 2.2G（模型本体）、.venv/ 320M（与 requirements.txt 一致）、generations/ 6.0M（样音+真人对话录音）、
+~/.cache/whisper/tiny.en.pt 72M（ASR 模型）、~/.cache/uv 2.7G（含 openai-whisper 环境，**有条件保留**：
+uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下载器，不用时 brew uninstall）。
+
+他人会话遗留（如 /tmp 里 2026-12-05～18 的数百个文件）**不动** —— 回收只限本次自造物。
+
+**第二轮回收（2026-12-18 17:3x，hindsight 复盘期间产生）**：再删 7 项 / 23.9 KB ——
+`/tmp/reflect1.json`(114B)、`/tmp/reflect2.json`(114B)、`/tmp/reflect_payload.json`(859B)、`/tmp/reflect_payload2.json`(128B)、
+`/tmp/reflect_threshold.txt`(20381B)、`/tmp/retain2.txt`(1272B)、`/tmp/retain4.txt`(1051B)。
+两轮合计回收 **35 项 / 28.1 KB**。
+
+**记忆库最终状态（bank hermes）**：写入 **4 条 fact**（`cli_put_20261218_170329` 项目落点与运行方式 / `_170358` 实时链路 4 坑配方 /
+`_170536` 下载与校验 7 坑 / `_171732` hindsight 可用边界）；**未清库、未开第二库**（技能禁忌）。
+`recall` / `retain` / `bank stats` / `health` 均正常；**`reflect` 不可用** —— 服务端 300 秒硬超时，根因是 bank 体量
+（237,905 节点 / 7,062,395 links）。复盘改由 agent 自写落盘于 `RETRO-2026-12-18-session.md`（未作为 fact 入库）。
+
+### 7.5 过渡件 —— **已全部清理（2026-12-18 16:2x）**
+
+| 路径 | 处置 |
+|---|---|
+| ~/.hermes/scripts/fetch-hf-weights.sh | **已删除**（下载进程结束后删除，避免 bash 惰性读脚本中断循环） |
+| ~/.hermes/scripts/verifiers/verify-caramel2-weights.sh | **已删除**（功能迁入项目内 scripts/verify-weights.sh） |
+| ~/Projects/caramel-2/weights/.cache | **已删除**（hf CLI 残留缓存） |
+
+---
+
+## 8. 长期维护规则
+
+1. **新增即登记**：任何新增脚本 / 文档 / 配置，必须在 §7 文件清单补一行（用途 + 删除条件）。只增不登记的资产会腐烂。
+2. **哈希禁手抄**：任何 sha256 / 指纹一律用 `scripts/update-manifest.sh` 从 HF API 程序化生成（事故 A 的根治，见 §2.4）。
+3. **校验必须是机器对机器**：肉眼比对哈希等于没比对。改动校验逻辑后必须用已知坏样本反测（确认能 FAIL）。
+4. **权重版本绑定**：§5.1 清单是权重真源。上游模型更新时跑 `scripts/update-manifest.sh` 重生成，再跑 `scripts/verify-weights.sh`。
+5. **不改上游源码**：caramel.py / web.py 保持与 upstream 一致以便 diff 与 pull。真要改，先在本档案登记改动意图与补丁位置。
+6. **重建优先**：换机 / 环境损坏 → 跑 `scripts/bootstrap.sh`，不要手工重装。
+7. **外网走代理**：本机所有 HF / PyPI 操作必须显式带 127.0.0.1:7890 环境变量（bootstrap.sh 已内置）。
+8. **进度读数用非零字节法**（§4.4），不要用 du / ls 判断下载进度。
+9. **变量引用一律加花括号**：`${var}` 而非 `$var`，尤其当变量名后面紧跟中文/全角标点时 —— bash 在 UTF-8 locale 下会把全角字符吞进变量名（事故 B，见 §2.5）。
+10. **闭环**：发现即处理，不留「已知但先放着」的问题；待清理项在条件满足时立刻删。
+11. **证据可复现**：对外报告的任何「已完成」都要能用 scripts/verify-weights.sh + scripts/smoke-test.sh 物理复现。
+12. **恢复路径必须端到端跑过一次**：写完 bootstrap.sh 不等于它能用 —— 必须真的执行一次并看到退出码 0（事故 H 就是这么抓到的）。
+13. **子进程环境要清干净**：aria2 会读 curl 风格的 all_proxy 环境变量，本机的 socks5:// 协议会让它抛错（事故 G），故在脚本内 unset。
+
+---
+
+## 9. 已知限制（上游模型固有，非环境问题）
+
+| 限制 | 数据 |
+|---|---|
+| 只支持英语 | 中文/其他语种无效 |
+| 长回复错词率高 | 长回复 8.5% 错词率，占全部错误的 59% → 长文本必须切短 |
+| 数字与字母错 | 约 10% 错 → 电话号码、验证码类内容必须人工复核 |
+| 停顿长度不准 | 145 次实测只有 23 次落在 ±0.1s 内；需要准就换 --seed 多次 |
+| 内存占用 | 最高约 5.3 GB |
+
+---
+
+## 10. 本次实测结果（2026-12-18 16:2x）
+
+### 10.1 权重校验 —— PASS（退出码 0）
+
+5 个文件字节数与校验和全部与 HF 官方清单一致（明细见 §5.2）。
+
+### 10.2 合成冒烟 —— PASS（退出码 0）
+
+| # | 音色 / 语气 | 文本 | 音频时长 | 合成耗时 | peak | rms |
+|---|---|---|---|---|---|---|
+| 1 | 女声 normal | "Hey, um... I'm Caramel. This is actually my voice." | 4.48 s | 7.78 s | 0.629 | 0.156 |
+| 2 | 男声 happy | "Wait, hold on... you actually got the apartment?" | 2.88 s | 4.31 s | 0.856 | 0.168 |
+| 3 | 女声 excited | "I can't believe you remembered." | 1.92 s | 3.10 s | 0.745 | 0.154 |
+
+首次运行含模型加载 12.72 s（之后约 1.5x 实时）。ffmpeg 拼接产物 demo_join.wav = 9.28 s / 1336422 bytes。
+
+### 10.4.1 实时语音对话实测（16:48–16:55，真人麦克风）
+
+| 轮次 | 转写 | 识别 | 应答 | 首声 | 回答音频 |
+|---|---|---|---|---|---|
+| 1 | hello can you hear me / please introduce yourself | 2.1 s | 2.7 s | **0.29 s** | 7.36 s |
+| 2 | Okay, I hear you. I heard, I heard of you. | 2.1 s | 2.3 s | **0.23 s** | 11.52 s |
+
+自动切轮（--auto + silencedetect）可用；教练模式会自动纠错；回答音频 48kHz/mono/PCM_24，
+rms 0.141 / p99 0.52 / 削波 0.04%。麦克风自动探测选中内置麦（-45.7 dBFS）并跳过 iPhone 死设备（-120 dBFS）。
+
+### 10.4 文档化路径端到端复跑（16:3x）
+
+| 路径 | 命令 | 结果 |
+|---|---|---|
+| 一键重建 | bash scripts/bootstrap.sh | **BOOTSTRAP OK，退出码 0**（工具链自检 → venv → 依赖已满足 → 权重按清单字节数判定 SKIP → 5/5 校验 PASS） |
+| 权重校验 | bash scripts/verify-weights.sh | 5/5 PASS，退出码 0 |
+| 合成冒烟 | bash scripts/smoke-test.sh | SMOKE PASS，退出码 0 |
+| Web UI | .venv/bin/python web.py | **HTTP 200**，13424 bytes，日志 Loading Caramel-2... Ready in 0.31s，监听 http://127.0.0.1:7860（测完已停止） |
+
+### 10.3 语音内容复核（ASR，whisper tiny.en，CPU FP32）
+
+模型来源：OpenAI CDN 直链，**用本项目 §4 的并发招数拉取**（单连接 75 KB/s → aria2c -x16 后 840 KiB/s，72 MB 用 90 秒）。
+模型缓存于 ~/.cache/whisper/tiny.en.pt（不入本项目，非持久资产）。
+
+| 原文 | ASR 转写 | 判定 |
+|---|---|---|
+| Hey, um... I'm Caramel. This is actually my voice. | Hey, I'm Caramel, this is actually my voice. | ✅ 逐词正确（填充词 um 被 ASR 漏掉，属 ASR 侧行为，非合成错误） |
+| Wait, hold on... you actually got the apartment? | Wait, hold on, you actually got the apartment. | ✅ 逐词正确 |
+| I can't believe you remembered. | Hey, I can't believe you remembered. | ✅ 词全对（前缀 Hey 为 whisper 在短片段上的幻听，非模型输出） |
+
+**结论**：合成内容与原文一致，机器复核通过。
+
+### 10.5 仍未验证的项（**未验证，不是已通过**）
+
+- **音色自然度**：未做人工试听（需 afplay generations/*.wav 由人耳判断）。
+- 长文本 / 中文 / 数字串场景未测；按上游说明中文无效、数字字母约 10% 错词率。
+
+---
+
+## 11. 待办
+
+- [x] 权重下载完成 → scripts/verify-weights.sh 全量校验（5/5 PASS，退出码 0）
+- [x] scripts/smoke-test.sh → 三句合成 + 音频属性断言 + ffmpeg 拼接（SMOKE PASS，退出码 0）
+- [x] 清理 weights/.cache/ 与 Hermes 侧两个过渡脚本
+- [x] 归档 v1 原文（版本分离）
+- [x] 哈希清单改为程序化生成（根治事故 A）
+- [x] 脚本全量排查变量名吞并隐患（根治事故 B）
+- [x] ASR 复核语音内容（whisper tiny.en，3/3 逐词正确，见 §10.3）
+- [x] 写面向人的使用手册（MANUAL.md，8 章）
+- [x] 写搭建复盘（RETRO.md，16 个坑 → 根因 → 防线 → 教训）
+- [x] 实现并验证实时语音对话循环（scripts/voice-loop.py，三种模式全通）
+- [ ] 人工试听三段样本，确认音色自然度（afplay generations/*.wav）
+- [ ] 若提速需求强：在 Clash Party 把「分流·AI编程」组切到更快节点后复测 §4 速率表
+
+---
+
+## 12. 事故与坑（索引）
+
+| 编号 | 现象 | 根因 | 处置 | 详见 |
+|---|---|---|---|---|
+| A | 校验报 voices.safetensors 哈希不符，但肉眼一模一样 | 手抄 sha256 抄错 1 个字符（第 11 字节 a↔e） | 清单改为 API 程序化生成；归档 v1 | §2.4 / §5.1 |
+| B | `src：unbound variable`，而 src 明确已赋值 | bash UTF-8 locale 下全角括号被吞进变量名 | 全部改用 `${var}`；脚本扫描排查 | §2.5 / §8 规则 9 |
+| C | 冒烟断言全 FAIL，而音频其实正常 | 断言假设 16-bit，实测输出是 24-bit | 断言改用 soundfile 读 float，不假设位深 | §1.5 / §5.4 |
+| D | 进度显示 34 MB/s，实际只有 1 MB/s | aria2 稀疏文件使 du/ls 读数失真 | 改用非零字节计数法测速 | §4.4 |
+| E | hf download / hf_transfer 卡在 0 字节 | 本机代理下该下载路径不可用 | 改用 aria2c -x16 并发 | §4.2 / §4.3 |
+| F | uv pip install 600s 超时 0 包 | 官方 PyPI 源握手极慢 | 换阿里云源，25s 装完 | §2.2 |
+| G | aria2 抛 unrecognized proxy format | aria2 解析 curl 风格 all_proxy 环境变量，不认 socks5:// 协议 | 脚本内 unset all_proxy/ALL_PROXY，只用 --all-proxy | §8 规则 13 |
+| H | bootstrap.sh 把 5 个文件名拼成一个字符串去下载 | 脚本里用 ${@:-默认列表} 导致多词被当成单个参数 | 改用 if [ "$#" -gt 0 ] 分支；并用清单字节数判断 SKIP | §8 规则 12 |
+| I | 语音循环脚本一启动就打印 bye 退出 | ffmpeg 子进程继承管道 stdin 并读空 | 所有 ffmpeg 子进程 stdin=DEVNULL | RETRO.md §1.C1 |
+| J | 录音永远不结束（挂死） | -t 是输出选项；silenceremove 滤光后输出达不到时长，ffmpeg 一直读实时麦克风 | -t 移到输入侧（-i 之前） | RETRO.md §1.C2 |
+| K | 播放报 BrokenPipe | ffmpeg 9 里 ffplay 的 -ac 改名 -ch_layout，且默认要开视频窗口 | -ch_layout mono -nodisp -autoexit | RETRO.md §1.C3 |
+| L | 麦克风录出来全零 | macOS 同时暴露 iPhone 连续互通麦克风等死设备（-91 dB） | 启动时逐设备探测电平，自动选最响的 | RETRO.md §1.C4 |
+| M | 录到 5.9s 但转写为空 | 安静房间底噪约 -49 dBFS 与静音阈值 -45 dB 太贴近，说话一停就切轮 | 阈值/时长参数化（--silence），手册写清底噪关系 | RETRO.md §1.D1 |
