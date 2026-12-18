@@ -225,12 +225,12 @@
 
 | # | 动作 | 触发条件 | 截止 | 验证方式 |
 |---|---|---|---|---|
-| 1 | 把 scripts/ + 4 份文档纳入 git 版本管理 | 主公确认（与 upstream 分叉，需他点头） | 下次会话 | git log --oneline 可见提交；git status 干净 |
-| 2 | 给 ~/.cache/uv 设回收策略（保留 whisper 运行时，其余清） | 主公磁盘告急时 | 触发即做 | du -sh ~/.cache/uv 下降且 asr.sh 仍可跑 |
+| 1 | ~~把 scripts/ + 4 份文档纳入 git 版本管理~~ | **已完成 2026-12-18 18:1x**：分支 `onepisya-dev-fork`，远端 `origin` = 自己的 fork（PUBLIC），`upstream` 保持原作者；提交 `a4f1ae7` + `7985e03` | — | `git log --oneline` 可见 2 个提交；`git ls-remote --heads origin` 同步；`git status` 干净 |
+| 2 | ~~给 ~/.cache/uv 设回收策略~~ | **主公裁定：不用管**（2026-12-18 18:1x） | — | — |
 | 3 | 把「工具输出只取 3 行 + 去 ANSI」写进本项目脚本规范 | 下一轮写脚本时 | 下一轮 | 工具输出体积 < 150 KB/会话 |
 | 4 | 把本文件的门槛三道门 + 四触发信号写入 router-resolver-slim 宪法（需先读其 AGENTS.md 现行版本再改） | 主公认可后 | 下次会话 | 宪法文件中可检索到门次定义 |
 | 5 | 用 --role interviewer --level advanced 跑一轮完整面试模拟并留档 | 主公想练面试 | 主公发起 | generations/voice_loop/ 新增一轮录音 + ASR 复核 |
-| 6 | 与主公议：hindsight bank（237,905 节点）是否需要瘦身/分区以恢复 reflect | 主公认为「自动反思」有价值时 | 主公发起 | `hindsight memory reflect hermes 'caramel-2'` 返回非超时结果 |
+| 6 | ~~hindsight bank 瘦身以恢复 reflect~~ | **主公裁定：不用管、不瘦身**（2026-12-18 18:1x）；reflect 的 300 秒硬超时作为已知边界记录在案 | — | — |
 
 ---
 

@@ -327,7 +327,7 @@ aria2 分片乱序写入，文件呈稀疏状：
 | RETRO-2026-12-18-session.md | 文档 | **会话级复盘**（问题与过程 / token 效率实测 / 人类注意力门槛设计 / 知识复利与环境净化） | 无 |
 
 > **已纳入版本管理（2026-12-18 18:1x）**：分支 **`onepisya-dev-fork`**（主公的个人开发分支）。
-> 远端 `origin` = `https://github.com/onepisYa/caramel-2.git`（主公自己的 fork，保留 GitHub fork 关系）
+> 远端 `origin` = `https://github.com/onepisYa/caramel-2.git`（主公自己的 fork，保留 GitHub fork 关系；**可见性 PUBLIC** —— GitHub 不允许把公开仓库的 fork 设为私有，所以「fork」即「公开」；若主公要私人笔记不外露，需改走「独立私有仓库 + upstream 手动 fetch」路线）
 > 远端 `upstream` = `https://github.com/naklecha/caramel-2.git`（原作者）。
 > `main` 保持与 upstream 一致（`f44268e`），个人资产全部在 `onepisya-dev-fork` 上。
 > 追作者更新：`git fetch upstream && git rebase upstream/main`。
