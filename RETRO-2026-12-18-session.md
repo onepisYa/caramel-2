@@ -234,7 +234,44 @@
 
 ---
 
-## 6. 附：本次所有可复跑证据
+## 6. 追加：主公质询「为什么不直接用 upstream 的 web.py」（2026-12-18 18:1x）
+
+**质询要点**：「web.py 不是更好用吗？为什么我们要自己写一个脚本？README 写得挺清楚，为什么不去读一读、去使用它？」
+
+### 6.1 查证结论（读源码到端点级，不靠印象）
+
+| 事实 | 物理证据 |
+|---|---|
+| upstream `web.py` 是**文字→音频合成台**，不是语音对话 | 端点全集只有 `GET /`、`GET /api/list`、`GET /generations/*.wav`、`POST /api/generate`；页面控件只有 textarea + 音色 + 语气 + seed + Generate |
+| upstream **没有**麦克风 / ASR / LLM / 多轮状态 | 全文件无 `getUserMedia` / `MediaRecorder` / `SpeechRecognition` / `/api/chat`；前端 `fetch` 只调 `/api/list` 与 `/api/generate` |
+| upstream `caramel.py` 只有两个出口 | `caramel.py:786` `stream()`、`caramel.py:798` `generate()` |
+| 我**确实**用了 upstream 的引擎，没重写 TTS | `scripts/voice-loop.py:38` `from caramel import SAMPLE_RATE, VOICES, CaramelEngine`；`:310` `engine.stream()`；`:338` `engine.generate()` |
+
+### 6.2 我认的部分
+
+README 我读了、upstream 的 API 我用了 —— 这部分不假。**但我只给 `web.py` 做了 HTTP 200 烟测**，
+没认真评估「能不能把对话层长在它上面」，而是**平行另起了一个 CLI**。
+对「人怎么用」这个维度，上游已经把交互面（页面、主题、播放列表）给好了 —— 我等于把现成仪表盘晾在一边，自己做了个终端遥控器。
+**本该做的**：以 `web.py` 为底座加对话 tab，而不是另写一套。
+
+### 6.3 已落地的修正
+
+新增 `scripts/chat_web.py`：**不修改 upstream 任何一行** —— 继承 upstream `web.py` 的 `Handler`，
+把对话面板注入 upstream 的 HTML 外壳，其余路由原样交给上游；复用 `scripts/voice-loop.py` 的
+`transcribe` / `llm_reply` / `probe_level`，不复制代码。合成台与对话台同页同端口。
+
+实测（18:1x）：文字模式全程 **5.68 s**；语音模式全程 **11.12 s**（ASR 3.7 + LLM 1.9 + TTS 5.4），ASR 逐词正确；
+upstream 的 `/api/generate` 仍返回 200（2.88 s 音频 / 2.36 s 合成）。
+
+### 6.4 教训（已升级为 OPERATIONS §8 规则 14）
+
+评估「上游是不是已经能做这事」要读到**端点级**，不能只跑个冒烟测试就下结论；
+发现上游缺的那一段时，优先**扩展上游**（继承 + 注入），而不是**平行重造** ——
+平行重造会让上游的 UI、播放列表、主题与后续修复红利全部接不上。
+
+---
+
+## 7. 附：本次所有可复跑证据
 
     cd ~/Projects/caramel-2
     bash scripts/verify-weights.sh     # 5/5 PASS，退出码 0
@@ -243,3 +280,5 @@
     bash scripts/asr.sh generations/01_female_normal.wav   # Hey, I'm Caramel, this is actually my voice.
     bash ~/.hermes/scripts/verifiers/verify-hindsight-skill.sh   # 11/11 PASS
     hindsight memory recall hermes 'caramel-2 实时语音对话'   # 应召回本次 4 条 fact
+    .venv/bin/python scripts/chat_web.py --port 7860    # 合成台 + 对话台同页，GET / → 200
+    curl -s -X POST http://127.0.0.1:7860/api/chat -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:7860' -d '{"text":"Hello","role":"tutor","level":"intermediate","best_of":1}'

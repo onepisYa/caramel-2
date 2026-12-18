@@ -81,6 +81,12 @@ for chunk in engine.stream("Wait, hold on... you actually got the apartment?", "
 
 见 **第 3 章**。
 
+**最快的一档是网页对话台**（合成台和对话台在同一个页面里）：
+
+    cd ~/Projects/caramel-2 && .venv/bin/python scripts/chat_web.py
+
+浏览器打开 http://127.0.0.1:7860 → 点「● 录音」→ 说话 → 点「■ 停止」→ 自动识别、自动应答、自动出声。
+
 ---
 
 ## 2. 怎么用
@@ -168,8 +174,31 @@ afplay generations/joined.wav
 | 方案 | 怎么做 | 适合 |
 |---|---|---|
 | **A 半自动**（5 分钟搞定） | 按回车 → 说话 → 自动转成文字 → 你把它贴给任意 LLM → 把回复贴回来 → 一键朗读 | 想先练起来，不想折腾 |
-| **B 全自动本地循环**（推荐） | `scripts/voice-loop.py`：麦克风 → 转写 → LLM 应答 → 流式朗读，全自动 | 日常陪练 |
+| **B′ 网页对话台**（最省事） | `scripts/chat_web.py`：浏览器里点「录音」→ 说话 → 自动识别、应答、出声；同一页还有合成台 | 边看文字边练 |
+| **B 全自动本地循环** | `scripts/voice-loop.py`：麦克风 → 转写 → LLM 应答 → 流式朗读，全自动 | 日常陪练 / 免鼠标 |
 | **C 自己搭** | 用 `engine.stream()` + 任意 ASR/LLM，自己写 | 想做产品 |
+
+### 3.1.1 方案 B′：网页对话台
+
+```bash
+cd ~/Projects/caramel-2
+.venv/bin/python scripts/chat_web.py          # 默认 7860；端口占用就加 --port 7870
+```
+
+打开 http://127.0.0.1:7860，页面上半部分是**对话台**，下半部分是**上游原版合成台**（两边都能用）。
+
+| 控件 | 作用 |
+|---|---|
+| 角色 | 教练 tutor / 搭档 partner / 面试官 interviewer |
+| 水平 | beginner / intermediate / advanced（决定 LLM 用词难度） |
+| 音色 · 语气 | 同合成台（caramel-2-female / male，normal / happy / excited …） |
+| 取样 | 「快 1 take」约快一倍；「干净 4 takes」质量更好 |
+| 麦克风 | 选具体输入设备；**macOS 会暴露已死的 iPhone 连续互通麦克风，选错就录到静音** |
+| ● 录音 → ■ 停止 | 说完点停止，自动识别 → 应答 → 出声 |
+| 打字框 | 不想说话时直接打字，Enter 发送 |
+
+延迟账（本机实测，语音模式一轮）：ASR 3.7 s + LLM 1.9 s + 合成 5.4 s = **全程约 11 s**。
+想更快：取样选「快 1 take」，并把回答压短（教练角色默认只回 1–3 句）。
 
 ### 3.2 方案 A：半自动三步
 
@@ -341,7 +370,8 @@ bash scripts/bootstrap.sh        # 全套重建（最慢但最彻底）
 | `.venv/` | Python 环境（22 个包，与 requirements.txt 一致） |
 | `generations/` | 你生成的音频 |
 | `generations/voice_loop/` | 语音对话每一轮的录音和回答 |
-| `scripts/voice-loop.py` | **实时语音对话循环** |
+| `scripts/voice-loop.py` | **实时语音对话循环**（终端） |
+| `scripts/chat_web.py` | **网页对话台**（扩展 upstream 的 web.py，不改上游任何文件） |
 | `scripts/asr.sh` | 单句转文字 |
 | `scripts/smoke-test.sh` | 合成冒烟测试 |
 | `scripts/verify-weights.sh` | 权重完整性校验 |
@@ -358,5 +388,6 @@ bash scripts/bootstrap.sh        # 全套重建（最慢但最彻底）
 
 - **想听**：`.venv/bin/python caramel.py "Hello"`
 - **想在网页上玩**：`.venv/bin/python web.py`
-- **想练英语**：`.venv/bin/python scripts/voice-loop.py` → 按回车 → 说话 → 听到回答
+- **想练英语**：`.venv/bin/python scripts/chat_web.py` → 浏览器点「录音」→ 说话 → 听到回答
+- **想全程终端自动**：`.venv/bin/python scripts/voice-loop.py` → 按回车 → 说话 → 听到回答
 - **环境出问题了**：`bash scripts/bootstrap.sh`

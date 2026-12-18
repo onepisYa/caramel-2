@@ -5,6 +5,7 @@
 > 版本分离：v1 原文逐字保留于 `OPERATIONS-v1.md.bak`（sha256 前 16 位 = `924354728a6a2e4f`，与 v1 建档时一致）
 > 上游 README 仍是权威功能文档（README.md，英文）；本文件只管**本地怎么跑、怎么维护**。
 > 修订记录：v2.1（16:2x 补 ASR 复核结果 + whisper 模型并发拉取记录 + bootstrap 端到端复跑 + 事故 G/H）→ v2 附录
+> 修订记录：v2.5（18:1x 新增 scripts/chat_web.py 网页对话台（扩展 upstream web.py，不改上游）+ 事故 N + 规则 14 + 纳入分支 onepisya-dev-fork）
 > 修订记录：v2.4（17:3x 复盘补 hindsight reflect 不可用边界 + 第二轮回收账 7 项 23.9 KB + hindsight 记忆库写入四条 fact）
 > 修订记录：v2.3（17:1x 会话级复盘落盘 + 会话结束环境回收账 + hindsight 记忆库写入三条 fact）
 > 修订记录：v2.2（16:4x 新增实时语音对话链路 + 手册 + 复盘；档案补 4 条实时链路事故）
@@ -284,7 +285,19 @@ aria2 分片乱序写入，文件呈稀疏状：
 
 ### 6.3 Web UI
 
+**上游原版（合成台）**：
+
     cd ~/Projects/caramel-2 && .venv/bin/python web.py   # http://127.0.0.1:7860
+
+**本项目扩展版（合成台 + 对话台同一页）**：
+
+    cd ~/Projects/caramel-2 && .venv/bin/python scripts/chat_web.py --port 7860
+
+- `scripts/chat_web.py` **不修改 upstream 任何文件**：它继承 upstream `web.py` 的 `Handler`，把对话面板注入 upstream 的 HTML 外壳，其余路由（`/api/generate`、`/api/list`、`/generations/*.wav`）原样交给上游 —— 符合 §8 规则 5，upstream 更新时零冲突。
+- 对话台链路：浏览器麦克风 → base64 → ffmpeg 转 16k 单声道 → whisper ASR → LLM 应答 → CaramelEngine 合成 → 浏览器回放。
+- 复用 `scripts/voice-loop.py` 的 `transcribe`（ASR）、`llm_reply`（应答脑）、`probe_level`（麦克风电平探测），不复制代码。
+- 实测（2026-12-18 18:1x）：文字模式全程 **5.68 s**；语音模式全程 **11.12 s**（ASR 3.7 s + LLM 1.9 s + TTS 5.4 s），ASR 逐词正确。
+- **upstream `web.py` 本身没有对话能力**：端点全集只有 `GET /`、`GET /api/list`、`GET /generations/*.wav`、`POST /api/generate`；全文无 `getUserMedia` / `MediaRecorder` / `SpeechRecognition` / `/api/chat`。它只做「打字 → 合成 WAV」，对话那一段 upstream 根本没提供（见 §12 事故 N 注）。
 
 ### 6.4 播放
 
@@ -308,13 +321,16 @@ aria2 分片乱序写入，文件呈稀疏状：
 | scripts/weights-manifest.tsv | 数据 | 校验清单真源（自动生成） | 无（上游模型更新时由脚本重生成） |
 | scripts/voice-loop.py | 脚本 | 实时语音对话循环（英语训练用） | 无 |
 | scripts/asr.sh | 脚本 | 单句语音转文字 | 无 |
+| scripts/chat_web.py | 脚本 | **网页对话台**（继承 upstream web.py 的 Handler 注入对话面板，不改 upstream 任何文件） | 无 |
 | MANUAL.md | 文档 | **面向人的使用手册**（启动/使用/实时对话/故障排查） | 无 |
 | RETRO.md | 文档 | 本次搭建复盘（16 个坑 → 根因 → 防线 → 教训） | 无 |
 | RETRO-2026-12-18-session.md | 文档 | **会话级复盘**（问题与过程 / token 效率实测 / 人类注意力门槛设计 / 知识复利与环境净化） | 无 |
 
-> 这些文件目前是 **untracked**（git status 显示 ?? scripts/），刻意不进版本库 —— 保持 upstream clone 干净、git pull 无摩擦。
-> 若要纳入版本管理：git add scripts OPERATIONS.md OPERATIONS-v1.md.bak && git commit -m "local: add ops scripts and archive"
-> （会产生与 upstream 的本地分叉，后续用 git pull --rebase）。
+> **已纳入版本管理（2026-12-18 18:1x）**：分支 **`onepisya-dev-fork`**（主公的个人开发分支）。
+> 远端 `origin` = `https://github.com/onepisYa/caramel-2.git`（主公自己的 fork，保留 GitHub fork 关系）
+> 远端 `upstream` = `https://github.com/naklecha/caramel-2.git`（原作者）。
+> `main` 保持与 upstream 一致（`f44268e`），个人资产全部在 `onepisya-dev-fork` 上。
+> 追作者更新：`git fetch upstream && git rebase upstream/main`。
 
 ### 7.2 运行时产物（上游 .gitignore 已忽略，可随时重建/删除）
 
@@ -381,6 +397,7 @@ uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下�
 11. **证据可复现**：对外报告的任何「已完成」都要能用 scripts/verify-weights.sh + scripts/smoke-test.sh 物理复现。
 12. **恢复路径必须端到端跑过一次**：写完 bootstrap.sh 不等于它能用 —— 必须真的执行一次并看到退出码 0（事故 H 就是这么抓到的）。
 13. **子进程环境要清干净**：aria2 会读 curl 风格的 all_proxy 环境变量，本机的 socks5:// 协议会让它抛错（事故 G），故在脚本内 unset。
+14. **优先扩展 upstream，不平行重造**：评估「上游是不是已经能做这事」要读到**端点级**（列它的路由与前端调用），不能只跑个冒烟测试就下结论。缺的那一段用**继承 + 注入**的方式补（如 `scripts/chat_web.py` 继承 `web.py` 的 Handler），这样上游的 UI、播放列表、主题与后续修复红利都能直接接上。
 
 ---
 
@@ -485,3 +502,4 @@ rms 0.141 / p99 0.52 / 削波 0.04%。麦克风自动探测选中内置麦（-45
 | K | 播放报 BrokenPipe | ffmpeg 9 里 ffplay 的 -ac 改名 -ch_layout，且默认要开视频窗口 | -ch_layout mono -nodisp -autoexit | RETRO.md §1.C3 |
 | L | 麦克风录出来全零 | macOS 同时暴露 iPhone 连续互通麦克风等死设备（-91 dB） | 启动时逐设备探测电平，自动选最响的 | RETRO.md §1.C4 |
 | M | 录到 5.9s 但转写为空 | 安静房间底噪约 -49 dBFS 与静音阈值 -45 dB 太贴近，说话一停就切轮 | 阈值/时长参数化（--silence），手册写清底噪关系 | RETRO.md §1.D1 |
+| N | `import voice_loop` 报 ModuleNotFoundError | 文件名带连字符（`voice-loop.py`）不是合法 Python 模块名 | 用 `importlib.util.spec_from_file_location` 按路径加载，不改名（免得连带改既有文档与引用） | §6.3 |
