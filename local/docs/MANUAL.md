@@ -1,7 +1,7 @@
 # Caramel-2 使用手册（给人看的）
 
 > 写给第一次用这个模型的人。全程离线，模型跑在你自己的 Mac 上。
-> 项目位置：`~/Projects/caramel-2`　｜　运维细节见 `OPERATIONS.md`
+> 项目位置：`~/Projects/caramel-2`　｜　运维细节见 `local/docs/OPERATIONS.md`
 > 本文所有数字都是本机实测（2026-12-18），不是抄来的。
 
 ---
@@ -15,7 +15,7 @@ Caramel-2 是一个 **1.1B 参数的英语语音合成模型**：你给它一段
 | 快速试听一句话 | `cd ~/Projects/caramel-2 && .venv/bin/python caramel.py "Hello there."` |
 | 在网页上打字听效果 | `cd ~/Projects/caramel-2 && .venv/bin/python web.py` 然后开 http://127.0.0.1:7860 |
 | 给自己的程序批量生成语音 | 用 Python 的 `CaramelEngine`（见 §1.3） |
-| **对着麦克风练英语对话** | `cd ~/Projects/caramel-2 && .venv/bin/python scripts/voice-loop.py`（见 §3） |
+| **对着麦克风练英语对话** | `cd ~/Projects/caramel-2 && .venv/bin/python local/scripts/voice-loop.py`（见 §3） |
 
 **三件事先记住：**
 
@@ -83,7 +83,7 @@ for chunk in engine.stream("Wait, hold on... you actually got the apartment?", "
 
 **最快的一档是网页对话台**（合成台和对话台在同一个页面里）：
 
-    cd ~/Projects/caramel-2 && .venv/bin/python scripts/chat_web.py
+    cd ~/Projects/caramel-2 && .venv/bin/python local/scripts/chat_web.py
 
 浏览器打开 http://127.0.0.1:7860 → 点「● 录音」→ 说话 → 点「■ 停止」→ 自动识别、自动应答、自动出声。
 
@@ -174,15 +174,15 @@ afplay generations/joined.wav
 | 方案 | 怎么做 | 适合 |
 |---|---|---|
 | **A 半自动**（5 分钟搞定） | 按回车 → 说话 → 自动转成文字 → 你把它贴给任意 LLM → 把回复贴回来 → 一键朗读 | 想先练起来，不想折腾 |
-| **B′ 网页对话台**（最省事） | `scripts/chat_web.py`：浏览器里点「录音」→ 说话 → 自动识别、应答、出声；同一页还有合成台 | 边看文字边练 |
-| **B 全自动本地循环** | `scripts/voice-loop.py`：麦克风 → 转写 → LLM 应答 → 流式朗读，全自动 | 日常陪练 / 免鼠标 |
+| **B′ 网页对话台**（最省事） | `local/scripts/chat_web.py`：浏览器里点「录音」→ 说话 → 自动识别、应答、出声；同一页还有合成台 | 边看文字边练 |
+| **B 全自动本地循环** | `local/scripts/voice-loop.py`：麦克风 → 转写 → LLM 应答 → 流式朗读，全自动 | 日常陪练 / 免鼠标 |
 | **C 自己搭** | 用 `engine.stream()` + 任意 ASR/LLM，自己写 | 想做产品 |
 
 ### 3.1.1 方案 B′：网页对话台
 
 ```bash
 cd ~/Projects/caramel-2
-.venv/bin/python scripts/chat_web.py          # 默认 7860；端口占用就加 --port 7870
+.venv/bin/python local/scripts/chat_web.py          # 默认 7860；端口占用就加 --port 7870
 ```
 
 打开 http://127.0.0.1:7860，页面上半部分是**对话台**，下半部分是**上游原版合成台**（两边都能用）。
@@ -209,7 +209,7 @@ cd ~/Projects/caramel-2
 ffmpeg -y -f avfoundation -t 10 -i ':1' -ac 1 -ar 16000 /tmp/you.wav
 
 # 2) 转成文字
-bash scripts/asr.sh /tmp/you.wav
+bash local/scripts/asr.sh /tmp/you.wav
 
 # 3) 把回复贴进来朗读
 .venv/bin/python caramel.py --tone happy -o reply.wav "Nice to meet you! How was your day?"
@@ -220,7 +220,7 @@ afplay generations/reply.wav
 
 ```bash
 cd ~/Projects/caramel-2
-.venv/bin/python scripts/voice-loop.py
+.venv/bin/python local/scripts/voice-loop.py
 ```
 
 启动后：
@@ -232,7 +232,7 @@ cd ~/Projects/caramel-2
 5. 回到第 3 步，继续下一轮
 
 **免回车模式（推荐日常用）**：```bash
-.venv/bin/python scripts/voice-loop.py --auto
+.venv/bin/python local/scripts/voice-loop.py --auto
 ```
 
 持续监听，你说就录、说完安静 1.2 秒自动切轮，无需按任何键（Ctrl-C 结束）。
@@ -260,8 +260,8 @@ cd ~/Projects/caramel-2
 **LLM 从哪来**：脚本读 `~/.hermes/config.yaml` 里配的 provider，密钥从环境变量取（当前环境已配好 `minimax-cn`）。所以**先跑一次不依赖网络的验证**：
 
 ```bash
-.venv/bin/python scripts/voice-loop.py --brain echo     # 只回声，不联网
-.venv/bin/python scripts/voice-loop.py --brain script:/tmp/dialog.txt   # 按脚本应答
+.venv/bin/python local/scripts/voice-loop.py --brain echo     # 只回声，不联网
+.venv/bin/python local/scripts/voice-loop.py --brain script:/tmp/dialog.txt   # 按脚本应答
 ```
 
 **离线陪练（不联网）**：写一个对话脚本，每行一句，让它按顺序念：
@@ -273,7 +273,7 @@ That's interesting. Tell me more about your weekend.
 So, would you like to practice phrasal verbs today?
 EOF
 
-.venv/bin/python scripts/voice-loop.py --brain script:~/english-drills.txt --role partner
+.venv/bin/python local/scripts/voice-loop.py --brain script:~/english-drills.txt --role partner
 ```
 
 ### 3.4 延迟账（本机实测，一轮）
@@ -325,24 +325,24 @@ EOF
 
 | 症状 | 最可能的原因 | 怎么办 |
 |---|---|---|
-| `the model isn't in .../weights` | 权重没下全或路径不对 | `bash scripts/fetch-weights.sh` 然后 `bash scripts/verify-weights.sh` |
-| `ModuleNotFoundError: mlx` | venv 没建或依赖没装 | `bash scripts/bootstrap.sh` |
-| 说话没声音 / 音量为 0 | 选到了没信号的麦克风 | `.venv/bin/python scripts/voice-loop.py --list-devices` 看电平，或用 `--device 1` 指定内置麦 |
+| `the model isn't in .../weights` | 权重没下全或路径不对 | `bash local/scripts/fetch-weights.sh` 然后 `bash local/scripts/verify-weights.sh` |
+| `ModuleNotFoundError: mlx` | venv 没建或依赖没装 | `bash local/scripts/bootstrap.sh` |
+| 说话没声音 / 音量为 0 | 选到了没信号的麦克风 | `.venv/bin/python local/scripts/voice-loop.py --list-devices` 看电平，或用 `--device 1` 指定内置麦 |
 | 脚本秒退，报 `bye` | 管道 stdin 被子进程吃掉 | 已修；若仍出现，用终端直接跑而不是 `echo | python` |
 | 录音卡住不动 | `-t` 位置错了 | 已修；手动跑 ffmpeg 时把 `-t` 放在 `-i` 前面 |
 | 播放报 BrokenPipe | ffplay 参数过时 | 用 `-ch_layout mono -nodisp -autoexit` |
 | 生成的音调不对 / 像机器人 | 句子太长 | 拆成 1–3 句 |
 | 数字念错 | 上游已知限制（约 10%） | 数字写成英文单词，人工复核 |
 | 中文出来是乱码 | 模型只支持英语 | 换别的模型 |
-| 下载卡住不动 | 单连接被限速 | 用 `scripts/fetch-weights.sh`（aria2c 16 并发） |
+| 下载卡住不动 | 单连接被限速 | 用 `local/scripts/fetch-weights.sh`（aria2c 16 并发） |
 
 **自检三连**（怀疑环境有问题时先跑）：
 
 ```bash
 cd ~/Projects/caramel-2
-bash scripts/verify-weights.sh   # 权重完整性，退出码 0 才算好
-bash scripts/smoke-test.sh       # 三句合成 + 音频属性断言
-bash scripts/bootstrap.sh        # 全套重建（最慢但最彻底）
+bash local/scripts/verify-weights.sh   # 权重完整性，退出码 0 才算好
+bash local/scripts/smoke-test.sh       # 三句合成 + 音频属性断言
+bash local/scripts/bootstrap.sh        # 全套重建（最慢但最彻底）
 ```
 
 ---
@@ -370,17 +370,19 @@ bash scripts/bootstrap.sh        # 全套重建（最慢但最彻底）
 | `.venv/` | Python 环境（22 个包，与 requirements.txt 一致） |
 | `generations/` | 你生成的音频 |
 | `generations/voice_loop/` | 语音对话每一轮的录音和回答 |
-| `scripts/voice-loop.py` | **实时语音对话循环**（终端） |
-| `scripts/chat_web.py` | **网页对话台**（扩展 upstream 的 web.py，不改上游任何文件） |
-| `scripts/asr.sh` | 单句转文字 |
-| `scripts/smoke-test.sh` | 合成冒烟测试 |
-| `scripts/verify-weights.sh` | 权重完整性校验 |
-| `scripts/fetch-weights.sh` | 并发下载权重 |
-| `scripts/update-manifest.sh` | 重新生成校验清单 |
-| `scripts/bootstrap.sh` | 一键重建全环境 |
-| `OPERATIONS.md` | 运维档案（过程、坑、文件清单、维护规则） |
-| `RETRO.md` | 本次搭建的复盘（坑 → 解决 → 教训） |
-| `MANUAL.md` | 本文件 |
+| `local/scripts/voice-loop.py` | **实时语音对话循环**（终端） |
+| `local/scripts/chat_web.py` | **网页对话台**（扩展 upstream 的 web.py，不改上游任何文件） |
+| `local/scripts/asr.sh` | 单句转文字 |
+| `local/scripts/smoke-test.sh` | 合成冒烟测试 |
+| `local/scripts/verify-weights.sh` | 权重完整性校验 |
+| `local/scripts/fetch-weights.sh` | 并发下载权重 |
+| `local/scripts/update-manifest.sh` | 重新生成校验清单 |
+| `local/scripts/bootstrap.sh` | 一键重建全环境 |
+| `local/scripts/token-stats.py` | 会话 token 统计（口径写在文件头） |
+| `local/README.md` | **`local/` 目录边界说明**（我们的东西都在这，上游碰不到） |
+| `local/docs/OPERATIONS.md` | 运维档案（过程、坑、文件清单、维护规则） |
+| `local/docs/RETRO.md` | 本次搭建的复盘（坑 → 解决 → 教训） |
+| `local/docs/MANUAL.md` | 本文件 |
 
 ---
 
@@ -388,6 +390,6 @@ bash scripts/bootstrap.sh        # 全套重建（最慢但最彻底）
 
 - **想听**：`.venv/bin/python caramel.py "Hello"`
 - **想在网页上玩**：`.venv/bin/python web.py`
-- **想练英语**：`.venv/bin/python scripts/chat_web.py` → 浏览器点「录音」→ 说话 → 听到回答
-- **想全程终端自动**：`.venv/bin/python scripts/voice-loop.py` → 按回车 → 说话 → 听到回答
-- **环境出问题了**：`bash scripts/bootstrap.sh`
+- **想练英语**：`.venv/bin/python local/scripts/chat_web.py` → 浏览器点「录音」→ 说话 → 听到回答
+- **想全程终端自动**：`.venv/bin/python local/scripts/voice-loop.py` → 按回车 → 说话 → 听到回答
+- **环境出问题了**：`bash local/scripts/bootstrap.sh`

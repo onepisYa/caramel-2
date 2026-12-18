@@ -8,7 +8,7 @@
   4. 消息角色取 message.role；content 为数组时把 text 块拼起来算字节
 
 用法：
-  .venv/bin/python scripts/token-stats.py <messages.jsonl> [更多文件...]
+  .venv/bin/python local/scripts/token-stats.py <messages.jsonl> [更多文件...]
 
 历史教训：2026-12-18 上一轮复盘写下的 11,230,742 因为口径没落盘，复算只有 8,413,885（差 33%），已作废。
 """

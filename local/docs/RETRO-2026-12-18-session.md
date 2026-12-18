@@ -2,7 +2,7 @@
 
 > 范围：15:02 – 17:10（Asia/Shanghai），单会话连续作业
 > 方法：会话日志实测（~/.minimax/v2/sessions/2026/12/18/*/messages.jsonl）+ hindsight 记忆库（bank hermes）反射 + 项目内可复跑证据
-> 配套：RETRO.md（搭建过程的 16 个坑）· OPERATIONS.md（运维档案）· MANUAL.md（使用手册）
+> 配套：local/docs/RETRO.md（搭建过程的 16 个坑）· local/docs/OPERATIONS.md（运维档案）· local/docs/MANUAL.md（使用手册）
 
 ---
 
@@ -24,14 +24,14 @@
 | 2 | 「克隆放在哪里比较适合…要有一个专属的项目目录，专门关于这个项目的」 | ✅ | ~/Projects/caramel-2（与 router-resolver-slim 平级，独立） |
 | 3 | 「想跑一下它这个权重，想测试一下」 | ✅ | 权重 5/5 校验 PASS；合成 3 句 + ASR 复核 3/3 逐词正确；web UI HTTP 200 |
 | 4 | 「走代理…把环境变量先带上」（纠正我换镜像的方向） | ✅ | 全部下载走 127.0.0.1:7890，aria2c -x16 ≈1.0 MB/s |
-| 5 | 「当成长期项目维护…把过程、依赖状态、下载手段整理出来」 | ✅ | OPERATIONS.md（463 行，13 条规则 + 事故索引） |
-| 6 | 「脚本不要放到 Hermes 里面，直接放到长期项目当中」 | ✅ | 7 个脚本全部在 ~/Projects/caramel-2/scripts/，路径自适应；Hermes 侧两个过渡件已删 |
-| 7 | 「各种各样…都要记录清楚，要有个文件清单」 | ✅ | OPERATIONS.md §7 四类清单，每项带用途与**删除条件** |
-| 8 | 「写一本人类用的手册…启动/使用/实时对话（英语训练）」 | ✅ | MANUAL.md（362 行，8 章）+ scripts/voice-loop.py（--auto 免回车） |
+| 5 | 「当成长期项目维护…把过程、依赖状态、下载手段整理出来」 | ✅ | local/docs/OPERATIONS.md（463 行，13 条规则 + 事故索引） |
+| 6 | 「脚本不要放到 Hermes 里面，直接放到长期项目当中」 | ✅ | 7 个脚本全部在 ~/Projects/caramel-2/local/scripts/，路径自适应；Hermes 侧两个过渡件已删 |
+| 7 | 「各种各样…都要记录清楚，要有个文件清单」 | ✅ | local/docs/OPERATIONS.md §7 四类清单，每项带用途与**删除条件** |
+| 8 | 「写一本人类用的手册…启动/使用/实时对话（英语训练）」 | ✅ | local/docs/MANUAL.md（362 行，8 章）+ local/scripts/voice-loop.py（--auto 免回车） |
 | 9 | 「看看有没有需要回收的文件…有用的就保留」 | ✅ | 回收 28 项 4.2 KB；保留项逐条给理由 |
 | 10 | 「用 hindsight 命令行工具和技能…复盘四个方面」 | ✅ | 4 条 retain 落库（cli_put_20261218_170329/170358/170536/171732）+ reflect 不可用 ⇒ 降级为「recall 取素材 + agent 自写复盘落盘」 |
 
-**漂移检查**：全程无目标漂移。第 4 项曾出现方向性偏差（我去搜镜像），被用户当场纠正后立即改走代理 —— 这是**执行层漂移**，已记录在案（RETRO.md §1.A3）。
+**漂移检查**：全程无目标漂移。第 4 项曾出现方向性偏差（我去搜镜像），被用户当场纠正后立即改走代理 —— 这是**执行层漂移**，已记录在案（local/docs/RETRO.md §1.A3）。
 
 ### 1.2 三条核心矛盾
 
@@ -231,7 +231,7 @@
 
 | # | 动作 | 触发条件 | 截止 | 验证方式 |
 |---|---|---|---|---|
-| 1 | ~~把 scripts/ + 4 份文档纳入 git 版本管理~~ | **已完成 2026-12-18 18:1x**：分支 `onepisya-dev-fork`，远端 `origin` = 自己的 fork（PUBLIC），`upstream` 保持原作者；提交 `a4f1ae7` + `7985e03` | — | `git log --oneline` 可见 2 个提交；`git ls-remote --heads origin` 同步；`git status` 干净 |
+| 1 | ~~把 local/scripts/ + 4 份文档纳入 git 版本管理~~ | **已完成 2026-12-18 18:1x**：分支 `onepisya-dev-fork`，远端 `origin` = 自己的 fork（PUBLIC），`upstream` 保持原作者；提交 `a4f1ae7` + `7985e03` | — | `git log --oneline` 可见 2 个提交；`git ls-remote --heads origin` 同步；`git status` 干净 |
 | 2 | ~~给 ~/.cache/uv 设回收策略~~ | **主公裁定：不用管**（2026-12-18 18:1x） | — | — |
 | 3 | 把「工具输出只取 3 行 + 去 ANSI」写进本项目脚本规范 | 下一轮写脚本时 | 下一轮 | 工具输出体积 < 150 KB/会话 |
 | 4 | 把本文件的门槛三道门 + 四触发信号写入 router-resolver-slim 宪法（需先读其 AGENTS.md 现行版本再改） | 主公认可后 | 下次会话 | 宪法文件中可检索到门次定义 |
@@ -251,7 +251,7 @@
 | upstream `web.py` 是**文字→音频合成台**，不是语音对话 | 端点全集只有 `GET /`、`GET /api/list`、`GET /generations/*.wav`、`POST /api/generate`；页面控件只有 textarea + 音色 + 语气 + seed + Generate |
 | upstream **没有**麦克风 / ASR / LLM / 多轮状态 | 全文件无 `getUserMedia` / `MediaRecorder` / `SpeechRecognition` / `/api/chat`；前端 `fetch` 只调 `/api/list` 与 `/api/generate` |
 | upstream `caramel.py` 只有两个出口 | `caramel.py:786` `stream()`、`caramel.py:798` `generate()` |
-| 我**确实**用了 upstream 的引擎，没重写 TTS | `scripts/voice-loop.py:38` `from caramel import SAMPLE_RATE, VOICES, CaramelEngine`；`:310` `engine.stream()`；`:338` `engine.generate()` |
+| 我**确实**用了 upstream 的引擎，没重写 TTS | `local/scripts/voice-loop.py:38` `from caramel import SAMPLE_RATE, VOICES, CaramelEngine`；`:310` `engine.stream()`；`:338` `engine.generate()` |
 
 ### 6.2 我认的部分
 
@@ -262,8 +262,8 @@ README 我读了、upstream 的 API 我用了 —— 这部分不假。**但我�
 
 ### 6.3 已落地的修正
 
-新增 `scripts/chat_web.py`：**不修改 upstream 任何一行** —— 继承 upstream `web.py` 的 `Handler`，
-把对话面板注入 upstream 的 HTML 外壳，其余路由原样交给上游；复用 `scripts/voice-loop.py` 的
+新增 `local/scripts/chat_web.py`：**不修改 upstream 任何一行** —— 继承 upstream `web.py` 的 `Handler`，
+把对话面板注入 upstream 的 HTML 外壳，其余路由原样交给上游；复用 `local/scripts/voice-loop.py` 的
 `transcribe` / `llm_reply` / `probe_level`，不复制代码。合成台与对话台同页同端口。
 
 实测（18:1x）：文字模式全程 **5.68 s**；语音模式全程 **11.12 s**（ASR 3.7 + LLM 1.9 + TTS 5.4），ASR 逐词正确；
@@ -314,7 +314,7 @@ upstream 的 `/api/generate` 仍返回 200（2.88 s 音频 / 2.36 s 合成）。
 
 **口径**：输入文件 = `~/.minimax/v2/sessions/2026/12/18/07-02-25-364-session_.../{messages.jsonl, snapshots/g000000000000--ctx_*.jsonl}`；
 累加 `usage.input / output / cacheRead / cacheWrite`（只统计带 usage 的 assistant 消息）；
-分析脚本已固化为 **`scripts/token-stats.py`**（口径写在文件头，可复跑验收）。
+分析脚本已固化为 **`local/scripts/token-stats.py`**（口径写在文件头，可复跑验收）。
 
 > **读数说明**：snapshot 段是冻结文件，数字恒定；`messages.jsonl` 是**活文件**，本会话还在继续写，
 > 随时复跑只会更大（写这张表时 163 行 → 交付时已 197 行）。因此**引用数字必须带测量时刻**。
@@ -342,7 +342,7 @@ upstream 的 `/api/generate` 仍返回 200（2.88 s 音频 / 2.36 s 合成）。
 
 1. 校验类输出改成「只回末 3 行 + 退出码」（本轮 verify-weights 输出 5 行共 ~1.6 KB，可压到 3 行以内）。
 2. 任何一次性分析脚本：**先 dump 结构（keys）再写逻辑** —— 本轮为此多花 2 次调用。
-3. 统计脚本产出即落盘进项目（`scripts/token-stats.py`），不要留在 `/private/tmp`。
+3. 统计脚本产出即落盘进项目（`local/scripts/token-stats.py`），不要留在 `/private/tmp`。
 
 ### 7.3 人类注意力成本与门槛（第二轮）
 
@@ -396,14 +396,14 @@ upstream 的 `/api/generate` 仍返回 200（2.88 s 音频 / 2.36 s 合成）。
 | 项 | 体量 | 判定理由 |
 |---|---:|---|
 | `__pycache__/`（项目根，2 个 .pyc） | 96 K | 运行残留，可再生 |
-| `scripts/__pycache__/`（2 个 .pyc） | 48 K | 同上 |
+| `local/scripts/__pycache__/`（2 个 .pyc） | 48 K | 同上 |
 | `generations/.DS_Store` | 6,148 B | macOS 噪声，项目 .gitignore 已忽略 |
 
 **保留**：
 
 | 项 | 体量 | 保留理由 | 删除条件 |
 |---|---:|---|---|
-| `scripts/chat_web.py` | 21.7 KB | 本轮核心交付物（已入 git） | 无 |
+| `local/scripts/chat_web.py` | 21.7 KB | 本轮核心交付物（已入 git） | 无 |
 | `generations/caramel-2-female_20261218_181811.wav` | 415 KB | 证据：upstream `/api/generate` 路径可用 | 可重跑 API 复现 |
 | `generations/caramel-2-female_20261218_181824.wav` | 760 KB | 证据：文字模式对话路径 | 同上 |
 | `generations/caramel-2-female_20261218_181840.wav` | 1.01 MB | 证据：语音模式全链路（ASR→LLM→TTS） | 同上 |
@@ -433,7 +433,7 @@ macOS 用户日常 Chrome 进程 —— **都不是本会话自造物**（回收
 
 | # | 动作 | 触发条件 | 截止 | 验证方式 |
 |---|---|---|---|---|
-| 1 | ~~把 token 统计脚本固化进 `scripts/token-stats.py`~~ | **本轮已完成**（口径写在文件头） | — | `scripts/token-stats.py` 复跑能复现 §7.2 中 snapshot 段的数字 |
+| 1 | ~~把 token 统计脚本固化进 `local/scripts/token-stats.py`~~ | **本轮已完成**（口径写在文件头） | — | `local/scripts/token-stats.py` 复跑能复现 §7.2 中 snapshot 段的数字 |
 | 2 | 校验类脚本输出改成「只回末 3 行 + 退出码」 | 下一轮改脚本时 | 下一轮 | 单会话工具输出 < 150 KB |
 | 3 | ~~撤掉上一轮不可复现的 token 数~~ | — | **本轮已完成**（§2.1 已标注作废并给出口径） | 档案中无无口径数字 |
 | 4 | 对话台改流式（首声 ~0.25s），不再等整段合成完再播 | 主公嫌一轮 11 秒慢 | 主公发起 | 浏览器端首声 < 1 秒 |
@@ -444,11 +444,11 @@ macOS 用户日常 Chrome 进程 —— **都不是本会话自造物**（回收
 ## 8. 附：本次所有可复跑证据
 
     cd ~/Projects/caramel-2
-    bash scripts/verify-weights.sh     # 5/5 PASS，退出码 0
-    bash scripts/smoke-test.sh         # SMOKE PASS，退出码 0
-    bash scripts/bootstrap.sh          # BOOTSTRAP OK，退出码 0
-    bash scripts/asr.sh generations/01_female_normal.wav   # Hey, I'm Caramel, this is actually my voice.
+    bash local/scripts/verify-weights.sh     # 5/5 PASS，退出码 0
+    bash local/scripts/smoke-test.sh         # SMOKE PASS，退出码 0
+    bash local/scripts/bootstrap.sh          # BOOTSTRAP OK，退出码 0
+    bash local/scripts/asr.sh generations/01_female_normal.wav   # Hey, I'm Caramel, this is actually my voice.
     bash ~/.hermes/scripts/verifiers/verify-hindsight-skill.sh   # 11/11 PASS
     hindsight memory recall hermes 'caramel-2 实时语音对话'   # 应召回本次 4 条 fact
-    .venv/bin/python scripts/chat_web.py --port 7860    # 合成台 + 对话台同页，GET / → 200
+    .venv/bin/python local/scripts/chat_web.py --port 7860    # 合成台 + 对话台同页，GET / → 200
     curl -s -X POST http://127.0.0.1:7860/api/chat -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:7860' -d '{"text":"Hello","role":"tutor","level":"intermediate","best_of":1}'

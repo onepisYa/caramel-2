@@ -3,7 +3,8 @@
 # 步骤: 校验工具链 → 建 venv → 装依赖 → 下权重 → 校验权重
 # 用法: scripts/bootstrap.sh
 set -euo pipefail
-PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJ="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$PROJ"
 
 echo "== 0) 工具链自检（缺什么再装，已装则跳过）=="
@@ -24,8 +25,8 @@ uv pip install --python .venv/bin/python -r requirements.txt \
   --index-url https://mirrors.aliyun.com/pypi/simple/
 
 echo "== 3) 权重（约 2.39 GB）=="
-HF_PROXY="${HF_PROXY:-http://127.0.0.1:7890}" scripts/fetch-weights.sh
+HF_PROXY="${HF_PROXY:-http://127.0.0.1:7890}" "$SCRIPT_DIR/fetch-weights.sh"
 
 echo "== 4) 权重校验 =="
-scripts/verify-weights.sh
+"$SCRIPT_DIR/verify-weights.sh"
 echo "BOOTSTRAP OK  $PROJ"

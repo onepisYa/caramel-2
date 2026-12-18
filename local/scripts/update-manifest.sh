@@ -9,9 +9,10 @@
 # 用法: scripts/update-manifest.sh
 # 环境: HF_REPO (默认 naklecha/caramel-2)
 set -euo pipefail
-PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJ="$(cd "$SCRIPT_DIR/../.." && pwd)"
 REPO="${HF_REPO:-naklecha/caramel-2}"
-OUT="$PROJ/scripts/weights-manifest.tsv"
+OUT="$SCRIPT_DIR/weights-manifest.tsv"
 W="$PROJ/weights"
 API="https://huggingface.co/api/models/$REPO?blobs=true"
 

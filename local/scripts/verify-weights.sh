@@ -6,12 +6,13 @@
 # 输出: VERIFY <绝对路径> sha256=<16> PASS|FAIL | <契约摘要>
 # 退出码: 0 = 全过；非 0 = 有文件缺失或校验和不符
 set -u
-PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJ="$(cd "$SCRIPT_DIR/../.." && pwd)"
 W="${1:-$PROJ/weights}"
-MAN="$PROJ/scripts/weights-manifest.tsv"
+MAN="$SCRIPT_DIR/weights-manifest.tsv"
 
 if [ ! -f "$MAN" ]; then
-  echo "VERIFY $MAN sha256=-------- FAIL | 校验清单缺失，先跑 scripts/update-manifest.sh"
+  echo "VERIFY $MAN sha256=-------- FAIL | 校验清单缺失，先跑 local/scripts/update-manifest.sh"
   exit 2
 fi
 

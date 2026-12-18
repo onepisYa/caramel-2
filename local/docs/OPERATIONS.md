@@ -2,11 +2,12 @@
 
 > 本文件是 **caramel-2 长期维护项目**的唯一真源档案。过程、依赖状态、下载手段、文件清单、验证方法、维护规则全部记录在此。
 > 建档：2026-12-18 15:35　｜　**v2 修订：2026-12-18 16:2x（权重全部就位 + 校验通过 + 冒烟通过）**
-> 版本分离：v1 原文逐字保留于 `OPERATIONS-v1.md.bak`（sha256 前 16 位 = `924354728a6a2e4f`，与 v1 建档时一致）
+> 版本保存：**自 2026-12-18 19:0x 起由 git 历史承担**（分支 `onepisya-dev-fork`），不再保留 `.bak` 旁挂文件 —— 备份文件是「拉屎」，版本该由版本库管
 > 上游 README 仍是权威功能文档（README.md，英文）；本文件只管**本地怎么跑、怎么维护**。
 > 修订记录：v2.1（16:2x 补 ASR 复核结果 + whisper 模型并发拉取记录 + bootstrap 端到端复跑 + 事故 G/H）→ v2 附录
+> 修订记录：v2.7（19:0x **目录收拢**：4 份文档 + 9 个脚本 + 清单全部移入 `local/{docs,scripts}/`；删除 `OPERATIONS-v1.md.bak`（版本交给 git）；脚本路径改用 `SCRIPT_DIR` 自推导）
 > 修订记录：v2.6（18:4x 第三轮回收账 + 对话台证据资产登记 + 第二轮四维复盘落盘 + token 统计口径更正）
-> 修订记录：v2.5（18:1x 新增 scripts/chat_web.py 网页对话台（扩展 upstream web.py，不改上游）+ 事故 N + 规则 14 + 纳入分支 onepisya-dev-fork）
+> 修订记录：v2.5（18:1x 新增 local/scripts/chat_web.py 网页对话台（扩展 upstream web.py，不改上游）+ 事故 N + 规则 14 + 纳入分支 onepisya-dev-fork）
 > 修订记录：v2.4（17:3x 复盘补 hindsight reflect 不可用边界 + 第二轮回收账 7 项 23.9 KB + hindsight 记忆库写入四条 fact）
 > 修订记录：v2.3（17:1x 会话级复盘落盘 + 会话结束环境回收账 + hindsight 记忆库写入三条 fact）
 > 修订记录：v2.2（16:4x 新增实时语音对话链路 + 手册 + 复盘；档案补 4 条实时链路事故）
@@ -21,7 +22,9 @@
 | 名称 | Caramel-2（1.1B 参数 TTS，Apple Silicon 本地跑） |
 | 用途 | 本地离线语音合成测试：文本 → 48kHz 单声道 WAV |
 | 项目根 | ~/Projects/caramel-2（与 ~/Projects/router-resolver-slim 平级，**独立不污染**） |
-| 上游仓库 | https://github.com/naklecha/caramel-2.git（origin） |
+| 上游仓库 | https://github.com/naklecha/caramel-2.git（远端 `upstream`） |
+| 自己的 fork | https://github.com/onepisYa/caramel-2.git（远端 `origin`，公开 fork，见 §7.1） |
+| **目录边界** | **上游文件留在仓库根（`caramel.py` / `web.py` / `README.md` / `LICENSE` / `NOTICE` / `cover.png` / `requirements.txt`）；我们自己的产出全部收在 `local/`（`local/docs/` + `local/scripts/`）。上游永远没有 `local/` 这个路径 ⇒ 拉上游更新不会与我们的文件冲突。 |
 | 当前 commit | f44268e — "Caramel-2, a voice model that runs on your MacBook" |
 | 模型仓库 | https://huggingface.co/naklecha/caramel-2 （2.39 GB，已完整落盘并校验） |
 | 许可证 | Apache 2.0（可商用，保留 LICENSE + NOTICE，致谢 Cloudy） |
@@ -135,18 +138,18 @@ HF 官方 CDN 落点是 us.aws.cdn.hf.co（xet-bridge-us）。实测矩阵：
 
 ## 3. 脚本体系（全部在本项目内，服务本项目）
 
-脚本不放在 Hermes 侧、不放 /tmp。全部位于 ~/Projects/caramel-2/scripts/，路径自适应（用 BASH_SOURCE 推导项目根），可整体搬家。
+脚本不放在 Hermes 侧、不放 /tmp。全部位于 ~/Projects/caramel-2/local/scripts/，路径自适应（用 BASH_SOURCE 推导项目根），可整体搬家。
 
 | 脚本 / 文件 | 作用 | 典型调用 |
 |---|---|---|
-| scripts/bootstrap.sh | 一键重建：工具链自检 → venv → 依赖（阿里云源）→ 下权重 → 校验 | bash scripts/bootstrap.sh |
-| scripts/fetch-weights.sh | aria2c 16 并发断点续传下载权重 | HF_PROXY=http://127.0.0.1:7890 bash scripts/fetch-weights.sh |
-| scripts/update-manifest.sh | **从 HF API 重新生成权重校验清单**（禁手抄哈希的根治件） | bash scripts/update-manifest.sh |
-| scripts/verify-weights.sh | 读清单逐文件验字节数 + 校验和 | bash scripts/verify-weights.sh |
-| scripts/smoke-test.sh | 合成 3 句 → 校验音频属性 → ffmpeg 拼接 | bash scripts/smoke-test.sh |
-| scripts/weights-manifest.tsv | **校验清单真源**（自动生成，勿手改） | 由 update-manifest.sh 维护 |
-| scripts/voice-loop.py | **实时语音对话循环**（麦克风→ASR→LLM→流式朗读；--auto 免回车） | python scripts/voice-loop.py --auto |
-| scripts/asr.sh | 单句语音转文字 | bash scripts/asr.sh x.wav |
+| local/scripts/bootstrap.sh | 一键重建：工具链自检 → venv → 依赖（阿里云源）→ 下权重 → 校验 | bash local/scripts/bootstrap.sh |
+| local/scripts/fetch-weights.sh | aria2c 16 并发断点续传下载权重 | HF_PROXY=http://127.0.0.1:7890 bash local/scripts/fetch-weights.sh |
+| local/scripts/update-manifest.sh | **从 HF API 重新生成权重校验清单**（禁手抄哈希的根治件） | bash local/scripts/update-manifest.sh |
+| local/scripts/verify-weights.sh | 读清单逐文件验字节数 + 校验和 | bash local/scripts/verify-weights.sh |
+| local/scripts/smoke-test.sh | 合成 3 句 → 校验音频属性 → ffmpeg 拼接 | bash local/scripts/smoke-test.sh |
+| local/scripts/weights-manifest.tsv | **校验清单真源**（自动生成，勿手改） | 由 update-manifest.sh 维护 |
+| local/scripts/voice-loop.py | **实时语音对话循环**（麦克风→ASR→LLM→流式朗读；--auto 免回车） | python local/scripts/voice-loop.py --auto |
+| local/scripts/asr.sh | 单句语音转文字 | bash local/scripts/asr.sh x.wav |
 
 五个脚本均已过 bash -n 语法检查。
 
@@ -212,7 +215,7 @@ aria2 分片乱序写入，文件呈稀疏状：
 
 ### 5.1 清单真源：程序化生成，禁手抄
 
-    # scripts/weights-manifest.tsv —— 由 scripts/update-manifest.sh 从 HF API 自动生成
+    # local/scripts/weights-manifest.tsv —— 由 local/scripts/update-manifest.sh 从 HF API 自动生成
     文件名<TAB>字节数<TAB>校验和<TAB>类型<TAB>来源
 
 当前清单内容（由 API 生成，非手抄）：
@@ -292,11 +295,11 @@ aria2 分片乱序写入，文件呈稀疏状：
 
 **本项目扩展版（合成台 + 对话台同一页）**：
 
-    cd ~/Projects/caramel-2 && .venv/bin/python scripts/chat_web.py --port 7860
+    cd ~/Projects/caramel-2 && .venv/bin/python local/scripts/chat_web.py --port 7860
 
-- `scripts/chat_web.py` **不修改 upstream 任何文件**：它继承 upstream `web.py` 的 `Handler`，把对话面板注入 upstream 的 HTML 外壳，其余路由（`/api/generate`、`/api/list`、`/generations/*.wav`）原样交给上游 —— 符合 §8 规则 5，upstream 更新时零冲突。
+- `local/scripts/chat_web.py` **不修改 upstream 任何文件**：它继承 upstream `web.py` 的 `Handler`，把对话面板注入 upstream 的 HTML 外壳，其余路由（`/api/generate`、`/api/list`、`/generations/*.wav`）原样交给上游 —— 符合 §8 规则 5，upstream 更新时零冲突。
 - 对话台链路：浏览器麦克风 → base64 → ffmpeg 转 16k 单声道 → whisper ASR → LLM 应答 → CaramelEngine 合成 → 浏览器回放。
-- 复用 `scripts/voice-loop.py` 的 `transcribe`（ASR）、`llm_reply`（应答脑）、`probe_level`（麦克风电平探测），不复制代码。
+- 复用 `local/scripts/voice-loop.py` 的 `transcribe`（ASR）、`llm_reply`（应答脑）、`probe_level`（麦克风电平探测），不复制代码。
 - 实测（2026-12-18 18:1x）：文字模式全程 **5.68 s**；语音模式全程 **11.12 s**（ASR 3.7 s + LLM 1.9 s + TTS 5.4 s），ASR 逐词正确。
 - **upstream `web.py` 本身没有对话能力**：端点全集只有 `GET /`、`GET /api/list`、`GET /generations/*.wav`、`POST /api/generate`；全文无 `getUserMedia` / `MediaRecorder` / `SpeechRecognition` / `/api/chat`。它只做「打字 → 合成 WAV」，对话那一段 upstream 根本没提供（见 §12 事故 N 注）。
 
@@ -308,29 +311,32 @@ aria2 分片乱序写入，文件呈稀疏状：
 
 ## 7. 文件清单（我创建 / 产生的东西，全部登记）
 
+> **本清单只登记 `local/` 下的自有资产。** 仓库根的上游文件（`caramel.py`、`web.py`、`README.md` 等）不是我们造的，不登记、不修改。
+> 运行时产物（`weights/`、`.venv/`、`generations/`）留在仓库根，因为 upstream 的 `caramel.py` 与 README 就是按这个约定找它们的。
+
 ### 7.1 源码级（**长期资产，不可删**）
 
 | 路径 | 类型 | 用途 | 删除条件 |
 |---|---|---|---|
-| OPERATIONS.md | 文档 | 本档案 v2，唯一真源 | 无（项目退役时整体删） |
-| OPERATIONS-v1.md.bak | 文档 | v1 原文逐字存档（版本分离） | v2 稳定运行满 1 个月后可删 |
-| scripts/bootstrap.sh | 脚本 | 一键重建全环境 | 无 |
-| scripts/fetch-weights.sh | 脚本 | aria2c 16 并发下载权重 | 无 |
-| scripts/update-manifest.sh | 脚本 | 从 HF API 程序化生成校验清单 | 无 |
-| scripts/verify-weights.sh | 脚本 | 按清单校验 5 个权重文件 | 无 |
-| scripts/smoke-test.sh | 脚本 | 合成冒烟测试 + ffmpeg 拼接 | 无 |
-| scripts/weights-manifest.tsv | 数据 | 校验清单真源（自动生成） | 无（上游模型更新时由脚本重生成） |
-| scripts/voice-loop.py | 脚本 | 实时语音对话循环（英语训练用） | 无 |
-| scripts/asr.sh | 脚本 | 单句语音转文字 | 无 |
-| scripts/chat_web.py | 脚本 | **网页对话台**（继承 upstream web.py 的 Handler 注入对话面板，不改 upstream 任何文件） | 无 |
-| scripts/token-stats.py | 脚本 | 会话 token 统计（口径写在文件头，保证档案里的数字可复现） | 无 |
+| local/docs/OPERATIONS.md | 文档 | 本档案 v2，唯一真源 | 无（项目退役时整体删） |
+| local/README.md | 文档 | **`local/` 目录边界说明**（这个目录是什么、为什么放在这里、怎么扩展） | 无 |
+| local/scripts/bootstrap.sh | 脚本 | 一键重建全环境 | 无 |
+| local/scripts/fetch-weights.sh | 脚本 | aria2c 16 并发下载权重 | 无 |
+| local/scripts/update-manifest.sh | 脚本 | 从 HF API 程序化生成校验清单 | 无 |
+| local/scripts/verify-weights.sh | 脚本 | 按清单校验 5 个权重文件 | 无 |
+| local/scripts/smoke-test.sh | 脚本 | 合成冒烟测试 + ffmpeg 拼接 | 无 |
+| local/scripts/weights-manifest.tsv | 数据 | 校验清单真源（自动生成） | 无（上游模型更新时由脚本重生成） |
+| local/scripts/voice-loop.py | 脚本 | 实时语音对话循环（英语训练用） | 无 |
+| local/scripts/asr.sh | 脚本 | 单句语音转文字 | 无 |
+| local/scripts/chat_web.py | 脚本 | **网页对话台**（继承 upstream web.py 的 Handler 注入对话面板，不改 upstream 任何文件） | 无 |
+| local/scripts/token-stats.py | 脚本 | 会话 token 统计（口径写在文件头，保证档案里的数字可复现） | 无 |
 | generations/caramel-2-female_20261218_181811.wav | 证据 | upstream `/api/generate` 路径可用（2.88 s 音频 / 2.36 s 合成） | 可重跑 API 复现则可删 |
 | generations/caramel-2-female_20261218_181824.wav | 证据 | 文字模式对话路径（5.28 s 应答） | 同上 |
 | generations/caramel-2-female_20261218_181840.wav | 证据 | 语音模式全链路 ASR→LLM→TTS（7.04 s 应答） | 同上 |
 | generations/chat_web_page.png | 证据 | 对话台与合成台同页的界面实况截图 | 无 |
-| MANUAL.md | 文档 | **面向人的使用手册**（启动/使用/实时对话/故障排查） | 无 |
-| RETRO.md | 文档 | 本次搭建复盘（16 个坑 → 根因 → 防线 → 教训） | 无 |
-| RETRO-2026-12-18-session.md | 文档 | **会话级复盘**（问题与过程 / token 效率实测 / 人类注意力门槛设计 / 知识复利与环境净化） | 无 |
+| local/docs/MANUAL.md | 文档 | **面向人的使用手册**（启动/使用/实时对话/故障排查） | 无 |
+| local/docs/RETRO.md | 文档 | 本次搭建复盘（16 个坑 → 根因 → 防线 → 教训） | 无 |
+| local/docs/RETRO-2026-12-18-session.md | 文档 | **会话级复盘**（问题与过程 / token 效率实测 / 人类注意力门槛设计 / 知识复利与环境净化） | 无 |
 
 > **已纳入版本管理（2026-12-18 18:1x）**：分支 **`onepisya-dev-fork`**（主公的个人开发分支）。
 > 远端 `origin` = `https://github.com/onepisYa/caramel-2.git`（主公自己的 fork，保留 GitHub fork 关系；**可见性 PUBLIC** —— GitHub 不允许把公开仓库的 fork 设为私有，所以「fork」即「公开」；若主公要私人笔记不外露，需改走「独立私有仓库 + upstream 手动 fetch」路线）
@@ -342,8 +348,8 @@ aria2 分片乱序写入，文件呈稀疏状：
 
 | 路径 | 体量 | 用途 | 删除条件 |
 |---|---|---|---|
-| .venv/ | ~400 MB | Python 环境（22 包 == requirements.txt） | 随时；scripts/bootstrap.sh 可一键重建 |
-| weights/ | 2.39 GB | 模型权重（5 文件全部校验通过） | 磁盘紧张即删；scripts/fetch-weights.sh 可重下 |
+| .venv/ | ~400 MB | Python 环境（22 包 == requirements.txt） | 随时；local/scripts/bootstrap.sh 可一键重建 |
+| weights/ | 2.39 GB | 模型权重（5 文件全部校验通过） | 磁盘紧张即删；local/scripts/fetch-weights.sh 可重下 |
 | generations/01_female_normal.wav | 645 KB | 冒烟样本：女声 normal，4.48s | 随时 |
 | generations/02_male_happy.wav | 415 KB | 冒烟样本：男声 happy，2.88s | 随时 |
 | generations/03_female_excited.wav | 277 KB | 冒烟样本：女声 excited，1.92s | 随时 |
@@ -369,7 +375,7 @@ uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下�
 他人会话遗留（如 /tmp 里 2026-12-05～18 的数百个文件）**不动** —— 回收只限本次自造物。
 
 **第三轮回收（2026-12-18 18:3x，第二轮复盘期间产生）**：再删 7 项 / 150 KB ——
-`__pycache__/`（项目根，2 个 .pyc，96 K）、`scripts/__pycache__/`（2 个 .pyc，48 K）、`generations/.DS_Store`（6,148 B）。
+`__pycache__/`（项目根，2 个 .pyc，96 K）、`local/scripts/__pycache__/`（2 个 .pyc，48 K）、`generations/.DS_Store`（6,148 B）。
 三轮合计回收 **42 项 / 约 178 KB**。**未动**：`/private/tmp` 下 `com.sangfor.ca.*`、`copilot-*.tmp`、`hermes_rpc_*.sock`、`wiki-split`（均非本会话自造物）。
 
 **第二轮回收（2026-12-18 17:3x，hindsight 复盘期间产生）**：再删 7 项 / 23.9 KB ——
@@ -380,14 +386,14 @@ uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下�
 **记忆库最终状态（bank hermes）**：写入 **4 条 fact**（`cli_put_20261218_170329` 项目落点与运行方式 / `_170358` 实时链路 4 坑配方 /
 `_170536` 下载与校验 7 坑 / `_171732` hindsight 可用边界）；**未清库、未开第二库**（技能禁忌）。
 `recall` / `retain` / `bank stats` / `health` 均正常；**`reflect` 不可用** —— 服务端 300 秒硬超时，根因是 bank 体量
-（237,905 节点 / 7,062,395 links）。复盘改由 agent 自写落盘于 `RETRO-2026-12-18-session.md`（未作为 fact 入库）。
+（237,905 节点 / 7,062,395 links）。复盘改由 agent 自写落盘于 `local/docs/RETRO-2026-12-18-session.md`（未作为 fact 入库）。
 
 ### 7.5 过渡件 —— **已全部清理（2026-12-18 16:2x）**
 
 | 路径 | 处置 |
 |---|---|
 | ~/.hermes/scripts/fetch-hf-weights.sh | **已删除**（下载进程结束后删除，避免 bash 惰性读脚本中断循环） |
-| ~/.hermes/scripts/verifiers/verify-caramel2-weights.sh | **已删除**（功能迁入项目内 scripts/verify-weights.sh） |
+| ~/.hermes/scripts/verifiers/verify-caramel2-weights.sh | **已删除**（功能迁入项目内 local/scripts/verify-weights.sh） |
 | ~/Projects/caramel-2/weights/.cache | **已删除**（hf CLI 残留缓存） |
 
 ---
@@ -395,19 +401,19 @@ uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下�
 ## 8. 长期维护规则
 
 1. **新增即登记**：任何新增脚本 / 文档 / 配置，必须在 §7 文件清单补一行（用途 + 删除条件）。只增不登记的资产会腐烂。
-2. **哈希禁手抄**：任何 sha256 / 指纹一律用 `scripts/update-manifest.sh` 从 HF API 程序化生成（事故 A 的根治，见 §2.4）。
+2. **哈希禁手抄**：任何 sha256 / 指纹一律用 `local/scripts/update-manifest.sh` 从 HF API 程序化生成（事故 A 的根治，见 §2.4）。
 3. **校验必须是机器对机器**：肉眼比对哈希等于没比对。改动校验逻辑后必须用已知坏样本反测（确认能 FAIL）。
-4. **权重版本绑定**：§5.1 清单是权重真源。上游模型更新时跑 `scripts/update-manifest.sh` 重生成，再跑 `scripts/verify-weights.sh`。
+4. **权重版本绑定**：§5.1 清单是权重真源。上游模型更新时跑 `local/scripts/update-manifest.sh` 重生成，再跑 `local/scripts/verify-weights.sh`。
 5. **不改上游源码**：caramel.py / web.py 保持与 upstream 一致以便 diff 与 pull。真要改，先在本档案登记改动意图与补丁位置。
-6. **重建优先**：换机 / 环境损坏 → 跑 `scripts/bootstrap.sh`，不要手工重装。
+6. **重建优先**：换机 / 环境损坏 → 跑 `local/scripts/bootstrap.sh`，不要手工重装。
 7. **外网走代理**：本机所有 HF / PyPI 操作必须显式带 127.0.0.1:7890 环境变量（bootstrap.sh 已内置）。
 8. **进度读数用非零字节法**（§4.4），不要用 du / ls 判断下载进度。
 9. **变量引用一律加花括号**：`${var}` 而非 `$var`，尤其当变量名后面紧跟中文/全角标点时 —— bash 在 UTF-8 locale 下会把全角字符吞进变量名（事故 B，见 §2.5）。
 10. **闭环**：发现即处理，不留「已知但先放着」的问题；待清理项在条件满足时立刻删。
-11. **证据可复现**：对外报告的任何「已完成」都要能用 scripts/verify-weights.sh + scripts/smoke-test.sh 物理复现。
+11. **证据可复现**：对外报告的任何「已完成」都要能用 local/scripts/verify-weights.sh + local/scripts/smoke-test.sh 物理复现。
 12. **恢复路径必须端到端跑过一次**：写完 bootstrap.sh 不等于它能用 —— 必须真的执行一次并看到退出码 0（事故 H 就是这么抓到的）。
 13. **子进程环境要清干净**：aria2 会读 curl 风格的 all_proxy 环境变量，本机的 socks5:// 协议会让它抛错（事故 G），故在脚本内 unset。
-14. **优先扩展 upstream，不平行重造**：评估「上游是不是已经能做这事」要读到**端点级**（列它的路由与前端调用），不能只跑个冒烟测试就下结论。缺的那一段用**继承 + 注入**的方式补（如 `scripts/chat_web.py` 继承 `web.py` 的 Handler），这样上游的 UI、播放列表、主题与后续修复红利都能直接接上。
+14. **优先扩展 upstream，不平行重造**：评估「上游是不是已经能做这事」要读到**端点级**（列它的路由与前端调用），不能只跑个冒烟测试就下结论。缺的那一段用**继承 + 注入**的方式补（如 `local/scripts/chat_web.py` 继承 `web.py` 的 Handler），这样上游的 UI、播放列表、主题与后续修复红利都能直接接上。
 
 ---
 
@@ -453,9 +459,9 @@ rms 0.141 / p99 0.52 / 削波 0.04%。麦克风自动探测选中内置麦（-45
 
 | 路径 | 命令 | 结果 |
 |---|---|---|
-| 一键重建 | bash scripts/bootstrap.sh | **BOOTSTRAP OK，退出码 0**（工具链自检 → venv → 依赖已满足 → 权重按清单字节数判定 SKIP → 5/5 校验 PASS） |
-| 权重校验 | bash scripts/verify-weights.sh | 5/5 PASS，退出码 0 |
-| 合成冒烟 | bash scripts/smoke-test.sh | SMOKE PASS，退出码 0 |
+| 一键重建 | bash local/scripts/bootstrap.sh | **BOOTSTRAP OK，退出码 0**（工具链自检 → venv → 依赖已满足 → 权重按清单字节数判定 SKIP → 5/5 校验 PASS） |
+| 权重校验 | bash local/scripts/verify-weights.sh | 5/5 PASS，退出码 0 |
+| 合成冒烟 | bash local/scripts/smoke-test.sh | SMOKE PASS，退出码 0 |
 | Web UI | .venv/bin/python web.py | **HTTP 200**，13424 bytes，日志 Loading Caramel-2... Ready in 0.31s，监听 http://127.0.0.1:7860（测完已停止） |
 
 ### 10.3 语音内容复核（ASR，whisper tiny.en，CPU FP32）
@@ -480,16 +486,16 @@ rms 0.141 / p99 0.52 / 削波 0.04%。麦克风自动探测选中内置麦（-45
 
 ## 11. 待办
 
-- [x] 权重下载完成 → scripts/verify-weights.sh 全量校验（5/5 PASS，退出码 0）
-- [x] scripts/smoke-test.sh → 三句合成 + 音频属性断言 + ffmpeg 拼接（SMOKE PASS，退出码 0）
+- [x] 权重下载完成 → local/scripts/verify-weights.sh 全量校验（5/5 PASS，退出码 0）
+- [x] local/scripts/smoke-test.sh → 三句合成 + 音频属性断言 + ffmpeg 拼接（SMOKE PASS，退出码 0）
 - [x] 清理 weights/.cache/ 与 Hermes 侧两个过渡脚本
-- [x] 归档 v1 原文（版本分离）
+- [x] 归档 v1 原文 → **19:0x 改为 git 历史保存，`.bak` 文件已删除**（备份旁挂文件属于「拉屎」）
 - [x] 哈希清单改为程序化生成（根治事故 A）
 - [x] 脚本全量排查变量名吞并隐患（根治事故 B）
 - [x] ASR 复核语音内容（whisper tiny.en，3/3 逐词正确，见 §10.3）
-- [x] 写面向人的使用手册（MANUAL.md，8 章）
-- [x] 写搭建复盘（RETRO.md，16 个坑 → 根因 → 防线 → 教训）
-- [x] 实现并验证实时语音对话循环（scripts/voice-loop.py，三种模式全通）
+- [x] 写面向人的使用手册（local/docs/MANUAL.md，8 章）
+- [x] 写搭建复盘（local/docs/RETRO.md，16 个坑 → 根因 → 防线 → 教训）
+- [x] 实现并验证实时语音对话循环（local/scripts/voice-loop.py，三种模式全通）
 - [ ] 人工试听三段样本，确认音色自然度（afplay generations/*.wav）
 - [ ] 若提速需求强：在 Clash Party 把「分流·AI编程」组切到更快节点后复测 §4 速率表
 
@@ -507,9 +513,9 @@ rms 0.141 / p99 0.52 / 削波 0.04%。麦克风自动探测选中内置麦（-45
 | F | uv pip install 600s 超时 0 包 | 官方 PyPI 源握手极慢 | 换阿里云源，25s 装完 | §2.2 |
 | G | aria2 抛 unrecognized proxy format | aria2 解析 curl 风格 all_proxy 环境变量，不认 socks5:// 协议 | 脚本内 unset all_proxy/ALL_PROXY，只用 --all-proxy | §8 规则 13 |
 | H | bootstrap.sh 把 5 个文件名拼成一个字符串去下载 | 脚本里用 ${@:-默认列表} 导致多词被当成单个参数 | 改用 if [ "$#" -gt 0 ] 分支；并用清单字节数判断 SKIP | §8 规则 12 |
-| I | 语音循环脚本一启动就打印 bye 退出 | ffmpeg 子进程继承管道 stdin 并读空 | 所有 ffmpeg 子进程 stdin=DEVNULL | RETRO.md §1.C1 |
-| J | 录音永远不结束（挂死） | -t 是输出选项；silenceremove 滤光后输出达不到时长，ffmpeg 一直读实时麦克风 | -t 移到输入侧（-i 之前） | RETRO.md §1.C2 |
-| K | 播放报 BrokenPipe | ffmpeg 9 里 ffplay 的 -ac 改名 -ch_layout，且默认要开视频窗口 | -ch_layout mono -nodisp -autoexit | RETRO.md §1.C3 |
-| L | 麦克风录出来全零 | macOS 同时暴露 iPhone 连续互通麦克风等死设备（-91 dB） | 启动时逐设备探测电平，自动选最响的 | RETRO.md §1.C4 |
-| M | 录到 5.9s 但转写为空 | 安静房间底噪约 -49 dBFS 与静音阈值 -45 dB 太贴近，说话一停就切轮 | 阈值/时长参数化（--silence），手册写清底噪关系 | RETRO.md §1.D1 |
+| I | 语音循环脚本一启动就打印 bye 退出 | ffmpeg 子进程继承管道 stdin 并读空 | 所有 ffmpeg 子进程 stdin=DEVNULL | local/docs/RETRO.md §1.C1 |
+| J | 录音永远不结束（挂死） | -t 是输出选项；silenceremove 滤光后输出达不到时长，ffmpeg 一直读实时麦克风 | -t 移到输入侧（-i 之前） | local/docs/RETRO.md §1.C2 |
+| K | 播放报 BrokenPipe | ffmpeg 9 里 ffplay 的 -ac 改名 -ch_layout，且默认要开视频窗口 | -ch_layout mono -nodisp -autoexit | local/docs/RETRO.md §1.C3 |
+| L | 麦克风录出来全零 | macOS 同时暴露 iPhone 连续互通麦克风等死设备（-91 dB） | 启动时逐设备探测电平，自动选最响的 | local/docs/RETRO.md §1.C4 |
+| M | 录到 5.9s 但转写为空 | 安静房间底噪约 -49 dBFS 与静音阈值 -45 dB 太贴近，说话一停就切轮 | 阈值/时长参数化（--silence），手册写清底噪关系 | local/docs/RETRO.md §1.D1 |
 | N | `import voice_loop` 报 ModuleNotFoundError | 文件名带连字符（`voice-loop.py`）不是合法 Python 模块名 | 用 `importlib.util.spec_from_file_location` 按路径加载，不改名（免得连带改既有文档与引用） | §6.3 |

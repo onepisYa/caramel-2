@@ -19,8 +19,8 @@
 
 | # | 现象 | 根因 | 解决 | 留下的防线 |
 |---|---|---|---|---|
-| A1 | `uv pip install` 600 秒超时，0 个包装上 | 官方 PyPI 源握手 6.7 秒；阿里云源 0.2 秒 | 换阿里云源，25 秒装完 | `scripts/bootstrap.sh` 固定带 `--index-url` |
-| A2 | 权重单连接只有 53 KB/s，2.39GB 要 8 小时 | **单连接被限速**，不是镜像问题、不是总带宽问题 | `aria2c -x16` 并发 → ~1.0 MB/s | `scripts/fetch-weights.sh` |
+| A1 | `uv pip install` 600 秒超时，0 个包装上 | 官方 PyPI 源握手 6.7 秒；阿里云源 0.2 秒 | 换阿里云源，25 秒装完 | `local/scripts/bootstrap.sh` 固定带 `--index-url` |
+| A2 | 权重单连接只有 53 KB/s，2.39GB 要 8 小时 | **单连接被限速**，不是镜像问题、不是总带宽问题 | `aria2c -x16` 并发 → ~1.0 MB/s | `local/scripts/fetch-weights.sh` |
 | A3 | 直连 / hf-mirror / 代理三条路都是 ~50 KB/s | 同上（限速在链路上，换镜像无用） | 放弃换镜像，改加并发 | 记录在档案 §4.3，避免以后重走 |
 | A4 | `hf download` + `hf_transfer` 卡在 0 字节不动 | 该下载路径在本机代理下不可用 | 弃用，改 aria2c | 已卸载 hf-transfer，档案写明「不要再用」 |
 | A5 | 下载进度 `du` 显示 1.3GB、`ls` 显示 2.07GB，实际只下了 167MB | aria2 分片乱序写 → **稀疏文件**，占用和表观大小都骗人 | 改用「数非零字节」测速 | 档案 §4.4 给了测速代码 |
@@ -32,7 +32,7 @@
 
 | # | 现象 | 根因 | 解决 | 留下的防线 |
 |---|---|---|---|---|
-| B1 | 校验报 voices.safetensors 哈希不符，但手工比对「一模一样」 | **手抄 sha256 抄错 1 个字符**（第 11 字节 a↔e） | 清单改为 API 程序化生成 | `scripts/update-manifest.sh`，档案 §8 规则 2「哈希禁手抄」 |
+| B1 | 校验报 voices.safetensors 哈希不符，但手工比对「一模一样」 | **手抄 sha256 抄错 1 个字符**（第 11 字节 a↔e） | 清单改为 API 程序化生成 | `local/scripts/update-manifest.sh`，档案 §8 规则 2「哈希禁手抄」 |
 | B2 | 同一对字符串 `cmp` 说第 11 字节不同，打印却完全一样 | 差一个字符，肉眼不可见 | 用 `cmp` 二进制比对定位 | — |
 | B3 | 两个非 LFS 文件没有官方 sha256 可校验 | HF 只给 LFS 文件 sha256 | 发现 **`git hash-object` == API 的 `blobId`** → 补上第三方可验证指纹 | 清单里区分 `sha256` / `git-blob-sha1` 两种类型 |
 | B4 | `VERIFY ... （来源 $src）` 报 `src: unbound variable`，而 src 明确已赋值 | **bash 在 UTF-8 locale 下把全角括号吞进变量名**（`legal_variable_char` 用 `isalnum`，全角字符的字节被当成字母数字） | 全部改用 `${var}`；写脚本扫描器全量排查 | 档案 §8 规则 9 |
@@ -63,7 +63,7 @@
 | # | 现象 | 解决 |
 |---|---|---|
 | D1 | 删除正在运行的脚本文件会中断脚本（bash 按字节偏移惰性读脚本） | 下载结束后才删过渡脚本 |
-| D2 | 脚本放在 Hermes 侧，与项目脱节 | 按你的要求整体迁进 `~/Projects/caramel-2/scripts/`，路径自适应，可整体搬家 |
+| D2 | 脚本放在 Hermes 侧，与项目脱节 | 按你的要求整体迁进 `~/Projects/caramel-2/local/scripts/`，路径自适应，可整体搬家 |
 
 ---
 
@@ -92,7 +92,7 @@
 
 10. **文档的最小完整单元是「文件 + 用途 + 删除条件」。** 只写「做了什么」不够 —— 没有删除条件的东西，一年后就是没人敢碰的垃圾。这也是为什么档案里 `weights/.cache` 和两个过渡脚本都写了「什么时候删」。
 11. **踩过的坑要变成防线，不是变成抱怨。** 每个坑最后都落成了「一条规则」或「一个脚本注释」，下次不用再踩第二遍。
-12. **把资产放在它服务的地方。** 你要求脚本从 Hermes 迁回项目内，是对的：脚本放在 `~/.hermes/scripts/` 里，下次换项目的人根本不知道它存在；放在项目 `scripts/` 里，档案一索引就到。
+12. **把资产放在它服务的地方。** 你要求脚本从 Hermes 迁回项目内，是对的：脚本放在 `~/.hermes/scripts/` 里，下次换项目的人根本不知道它存在；放在项目 `local/scripts/` 里，档案一索引就到。
 
 ---
 
@@ -128,7 +128,7 @@
 ## 4.5 会话级复盘（另见）
 
 本文件是「搭建过程」的坑位复盘。**整场会话的问题与过程、token 效率实测、人类注意力门槛设计、知识复利与环境净化**，
-见同目录 `RETRO-2026-12-18-session.md`（数据取自会话日志实测 + hindsight 记忆库反射）。
+见同目录 `local/docs/RETRO-2026-12-18-session.md`（数据取自会话日志实测 + hindsight 记忆库反射）。
 
 ---
 
@@ -136,7 +136,7 @@
 
 | 类别 | 内容 |
 |---|---|
-| 脚本 | `scripts/` 下 7 个：bootstrap / fetch-weights / update-manifest / verify-weights / smoke-test / voice-loop / asr.sh |
-| 文档 | `MANUAL.md`（给人看）、`OPERATIONS.md`（运维）、`RETRO.md`（本文件）、`OPERATIONS-v1.md.bak`（v1 存档） |
+| 脚本 | `local/scripts/` 下 7 个：bootstrap / fetch-weights / update-manifest / verify-weights / smoke-test / voice-loop / asr.sh |
+| 文档 | `local/docs/MANUAL.md`（给人看）、`local/docs/OPERATIONS.md`（运维）、`local/docs/RETRO.md`（本文件） |
 | 验证能力 | 权重校验 + 合成冒烟 + ASR 内容复核，三条都能一条命令复现 |
 | 防线 | 11 条维护规则 + 16 条事故索引，每条都带根因和处置 |

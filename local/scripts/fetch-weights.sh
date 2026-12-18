@@ -9,12 +9,13 @@
 # 用法: scripts/fetch-weights.sh [file...]        # 不给参数 = 下载清单里的全部文件
 # 环境: HF_PROXY (默认 http://127.0.0.1:7890)   HF_CONN (默认 16)   HF_REPO (默认 naklecha/caramel-2)
 set -u
-PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJ="$(cd "$SCRIPT_DIR/../.." && pwd)"
 REPO="${HF_REPO:-naklecha/caramel-2}"
 PROXY="${HF_PROXY:-http://127.0.0.1:7890}"
 CONN="${HF_CONN:-16}"
 DEST="$PROJ/weights"
-MAN="$PROJ/scripts/weights-manifest.tsv"
+MAN="$SCRIPT_DIR/weights-manifest.tsv"
 mkdir -p "$DEST"
 
 # aria2 会解析 curl 风格的环境变量；本机 all_proxy=socks5://127.0.0.1:7890

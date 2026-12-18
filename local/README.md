@@ -1,0 +1,36 @@
+# local/ —— 我们自己的东西
+
+这个目录里的每一个文件都不是上游 `naklecha/caramel-2` 的，**是我们自己的产出**。
+放在这里是为了给上游留出干净的仓库根：`git pull` / 合并上游更新时，上游永远碰不到 `local/`，我们的文件也不会与之冲突。
+
+## 里面有什么
+
+| 路径 | 内容 |
+|---|---|
+| `local/docs/` | 面向人的文档（手册、运维档案、复盘） |
+| `local/scripts/` | 全部脚本（校验、下载、冒烟、语音对话、网页对话台、token 统计） |
+
+## 仓库根保留什么（上游的，不动）
+
+`caramel.py`、`web.py`、`README.md`、`LICENSE`、`NOTICE`、`cover.png`、`requirements.txt` —— 全部保持与 upstream 一致。
+运行时产物 `weights/`、`.venv/`、`generations/` 也留在仓库根，因为 upstream 的 `caramel.py` 与 README 就是按这个约定找它们的。
+
+## 规矩
+
+1. **上游文件一律不改**（`caramel.py` / `web.py` / `.gitignore` 等）。要扩展上游，就继承它的类或导入它的模块（如 `local/scripts/chat_web.py` 继承 `web.py` 的 `Handler`）。
+2. **不写 `.bak` / 备份旁挂文件**。历史版本交给 git（分支 `onepisya-dev-fork`）。
+3. **新增即登记**：新脚本/文档必须在 `local/docs/OPERATIONS.md` §7 文件清单里补一行（用途 + 删除条件）。
+4. **脚本路径自推导**：所有脚本用 `SCRIPT_DIR`（bash：`${BASH_SOURCE[0]}`；python：`Path(__file__).resolve().parent`）定位自己，**不写死相对深度** —— 这样 `local/` 挪位置或再加一层都不用改代码。
+
+## 常用入口
+
+```bash
+cd ~/Projects/caramel-2
+bash local/scripts/verify-weights.sh     # 权重校验
+bash local/scripts/smoke-test.sh         # 合成冒烟
+bash local/scripts/bootstrap.sh          # 一键重建环境
+.venv/bin/python local/scripts/chat_web.py       # 网页对话台 http://127.0.0.1:7860
+.venv/bin/python local/scripts/voice-loop.py     # 终端实时语音对话
+```
+
+详细用法见 `local/docs/MANUAL.md`；过程、事故与维护规则见 `local/docs/OPERATIONS.md`。

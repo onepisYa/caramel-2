@@ -8,7 +8,8 @@
 #
 # 用法: scripts/smoke-test.sh [project_dir]
 set -u
-PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJ="$(cd "$SCRIPT_DIR/../.." && pwd)"
 P="${1:-$PROJ}"
 cd "$P" || exit 1
 PY="$P/.venv/bin/python"

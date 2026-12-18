@@ -4,13 +4,13 @@
 复用（不重写）：
   upstream web.py      HTML/CSS 外壳、/api/generate 合成台、/generations/*.wav 播放、/api/list 列表
   upstream caramel.py  CaramelEngine（generate / stream）
-  本仓 scripts/voice-loop.py  ASR（whisper tiny.en）、应答脑 llm_reply、麦克风电平探测
+  本仓 local/scripts/voice-loop.py  ASR（whisper tiny.en）、应答脑 llm_reply、麦克风电平探测
 
 新增（upstream 没有的那一段）：
   浏览器麦克风采集 → ffmpeg 转 16k 单声道 → ASR → LLM 应答 → CaramelEngine 合成 → 浏览器回放
 
 用法：
-  .venv/bin/python scripts/chat_web.py [--port 7860]
+  .venv/bin/python local/scripts/chat_web.py [--port 7860]
   浏览器打开 http://127.0.0.1:7860
 """
 
@@ -28,8 +28,8 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-PROJ = Path(__file__).resolve().parent.parent
-SCRIPTS = PROJ / "scripts"
+PROJ = Path(__file__).resolve().parents[2]
+SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJ))
 sys.path.insert(0, str(SCRIPTS))
 

@@ -4,11 +4,11 @@
 链路：麦克风 → whisper 转写 → 应答脑（LLM / 脚本 / 回声）→ Caramel-2 流式合成 → ffplay 边生成边播
 
 用法：
-  python scripts/voice-loop.py                          # 交互式：回车 → 说话 → 松手/超时 → 听到回答
-  python scripts/voice-loop.py --file hello.wav         # 处理一个已有音频（调试/验证用）
-  python scripts/voice-loop.py --brain script:dialog.txt --level intermediate
-  python scripts/voice-loop.py --mode file              # 不用流式：完整生成再播（音质好、延迟高）
-  python scripts/voice-loop.py --list-devices           # 列出可用麦克风
+  python local/scripts/voice-loop.py                          # 交互式：回车 → 说话 → 松手/超时 → 听到回答
+  python local/scripts/voice-loop.py --file hello.wav         # 处理一个已有音频（调试/验证用）
+  python local/scripts/voice-loop.py --brain script:dialog.txt --level intermediate
+  python local/scripts/voice-loop.py --mode file              # 不用流式：完整生成再播（音质好、延迟高）
+  python local/scripts/voice-loop.py --list-devices           # 列出可用麦克风
 
 说明：
   - 流式模式（默认）用 CaramelEngine.stream()：每 320ms 出一块，首声约 0.2s；
@@ -32,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
-PROJ = Path(__file__).resolve().parent.parent
+PROJ = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJ))
 
 from caramel import SAMPLE_RATE, VOICES, CaramelEngine  # noqa: E402
