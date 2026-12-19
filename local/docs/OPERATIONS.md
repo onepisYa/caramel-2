@@ -5,6 +5,7 @@
 > 版本保存：**自 2026-12-18 19:0x 起由 git 历史承担**（分支 `onepisya-dev-fork`），不再保留 `.bak` 旁挂文件 —— 备份文件是「拉屎」，版本该由版本库管
 > 上游 README 仍是权威功能文档（README.md，英文）；本文件只管**本地怎么跑、怎么维护**。
 > 修订记录：v2.1（16:2x 补 ASR 复核结果 + whisper 模型并发拉取记录 + bootstrap 端到端复跑 + 事故 G/H）→ v2 附录
+> 修订记录：v3.3（19:5x **回复长度闸门**（照上游 README 的最佳实践切文本）：提示词里写死「≤32 词 / ≤2 句 / 纯文本」+ 回复后按句边界校验截断 + 合成按 1–3 句切块（≤28 词）+ 合成前洗掉 markdown/emoji；预算满了**停掉 LLM 生成**（同问句整轮 56.7 s → 5.3 s）；本地 WER 回环实测：整段 2.8% → 切块 2.1% → 限长 1.2%；**事故 S**（洗完变空串仍送合成）/ **事故 T**（pi-ai 的 assistant 消息 content 必须是块数组，多轮对话必炸）；规则 22）
 > 修订记录：v3.2（19:5x **页面上加「文本模型」下拉**（模型选择器）：`GET /api/models` 返回合并后的模型清单（每个模型单独标引擎：Pi引擎 / 原生）；前端按 provider 分组、标 ★ = 当前默认、localStorage 记住选择；请求带 `model_pick=provider|model`，**只覆盖 provider + model**（base_url/key/协议仍按该 provider 自己的配置走 ⇒ 这边可以用另一套，Pi 那套不受影响）；默认模型改 `MiniMax-M3`（在 Pi 目录里 ⇒ 默认走 pi-ai 引擎、零环境变量）；**事故 R**（对话台 JS 因 Python 非 raw 字符串整体哑掉，curl 测不出来）；规则 20 / 21）
 > 修订记录：v3.1（19:5x **文本引擎外包给 Pi**：新增 `local/scripts/pi_ai_bridge.mjs`（Node 侧车，直接 import **Pi 自带的 pi-ai**；key/URL/协议/重试全归 Pi 管）；判定自动：provider 来自 Pi 注册表且模型在 Pi 目录里 → 走 pi-ai，否则走原生适配器（零依赖兜底）；node 启动+导入 pi-ai 实测仅 37–61 ms；规则 19）
 > 修订记录：v3.0（19:4x **复用 Pi Coding Agent 的 provider 注册表**：`~/.pi/agent/models.json` / `settings.json` / `auth.json` 自动读取，Pi 支持的模型零配置可用（含 `!命令` 取 key）；协议扩到三种（加 OpenAI Responses）；LiteLLM 做成**可选后端**（import 保护，没装不影响）；Ollama 本地模型仓库路径打通；规则 17）
@@ -162,6 +163,22 @@ HF 官方 CDN 落点是 us.aws.cdn.hf.co（xet-bridge-us）。实测矩阵：
 （引入于 fb361b6「真·流式」那一次提交 —— 当时只用 curl 验，没在浏览器里跑过。）
 **处置**：`CHAT_PANEL = r`"""`（raw 字符串）；新增**浏览器级验收**：用无头 Chrome `--dump-dom` 检查各下拉是否被填充 + `node --check` 校验页内脚本语法。
 **教训**：**后端绿 ≠ 前端活**。凡是「JS 嵌在 Python 字符串里」的产物，必须 (1) 语法过 `node --check`，(2) 在真实浏览器引擎里跑一次交互 —— 只用 curl 验后端会整块漏掉前端。
+
+### 2.9 事故 S：洗完 markdown 变成空串，照送合成 → `Input text cannot be empty`（2026-12-19 19:6x）
+
+**现象**：对话台偶尔直接失败，状态栏写「合成失败：Input text cannot be empty.」
+**根因**：模型回了一个**纯 emoji 的句子**（"…everything! 😄"）→ 洗 markdown/emoji 后该句变成**空串** → 仍然送进引擎 → 上游 tokenizer 拒绝空文本。
+**处置**：洗完是空的句子**直接跳过**（不念、不计预算）；`synthesize()` 再加一道空块守卫。
+**教训**：**清洗层必须自己兜住「洗成空」** —— 过滤器造出空输入时，要么跳过，要么明确报错，不能原样往下传。
+
+### 2.10 事故 T：多轮对话必炸 `assistantMsg.content.flatMap is not a function`（2026-12-19 19:7x）
+
+**现象**：第一轮正常，**第二轮起**就报「Pi 引擎报错：assistantMsg.content.flatMap is not a function」。
+**根因**：Pi 的 `pi-aia` 消息契约里，**assistant 消息的 `content` 必须是块数组**（`AssistantMessage.content: (TextContent | ThinkingContent | ToolCall)[]`），
+而我们的历史里 assistant 消息是**纯字符串** → pi-ai 的 `transformMessages` 里 `assistantMsg.content.flatMap(...)` 直接抛 TypeError。
+（user 消息用字符串是合法的，只有 assistant 这边必须是数组 —— 所以第一轮没事、历史一来才炸。）
+**处置**：侧车 `pi_ai_bridge.mjs` 构造 context 时把 assistant 消息转成 `[{type:"text", text:...}]`；user/system 保持字符串。
+**教训**：**外包给别人的运行时，就得按它的类型契约来**（读它的 `types.d.ts`，别凭直觉传参）；只测一轮对话会漏掉所有「历史相关」的炸点。
 
 ---
 
@@ -411,7 +428,7 @@ aria2 分片乱序写入，文件呈稀疏状：
 | brew install aria2（aria2 1.37.0） | 已装 | brew uninstall aria2（仅当确认不再用并发下载） |
 | mihomo 代理配置 | **未改动** | — |
 | uv 缓存中的 whisper / torch（ASR 复核用，uvx 临时环境） | 已缓存于 ~/.cache | uv cache clean（可选） |
-| `~/.hermes/scripts/verifiers/oneoff-2026-12-19/`（浏览器级验收探针 4 个：sse-model-pick-probe.py / browser-turn-probe.mjs / browser-reset-probe.mjs / cdp-eval.mjs） | 已落盘 | 模型选择器退役时整目录删（README 里已写删除条件） |
+| `~/.hermes/scripts/verifiers/oneoff-2026-12-19/`（验收探针 7 个：sse-model-pick-probe.py / sse-turn-probe.py / browser-turn-probe.mjs / browser-reset-probe.mjs / cdp-eval.mjs / wer-check.py / wer-check2.py） | 已落盘 | 模型选择器 + 长度闸门退役时整目录删（README 里已写删除条件） |
 | `~/.hermes/logs/caramel-7860.log` + `.pid`（7860 服务日志与 PID） | 运行中 | 随服务停；服务不占端口时可直接删 |
 | 无头 Chrome 验收实例（`--remote-debugging-port=9333` + 独立 user-data-dir） | 用完即停 | 杀进程 + 删 `~/.hermes/logs/chrome-cdp-9333` |
 
@@ -485,6 +502,12 @@ uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下�
 21. **前端产物必须过浏览器这一关**（事故 R）：凡是「代码嵌进字符串」的前端（JS 写在 Python 字符串里），
     交付前必须两件事：`node --check` 校验页内每段脚本的语法 + 用真实浏览器引擎跑一次交互（下拉被填充 / 点发送能拿到回复）。
     只用 curl 验后端**会整块漏掉前端**——本项目因此漏检过整整一轮（fb361b6 起面板全哑）。
+22. **长度闸门要三道一起上**（依据是上游 README 的实测，不是拍脑袋）：
+    ① **提示词里写死上限**（"at most N words, at most 2 sentences, plain text only"）—— 让模型一开始就别写长；
+    ② **回复后校验并按句边界截断**（绝不切半词），把词数/上限/是否截断**回显给用户**；
+    ③ **合成按 1–3 句切块**（upstream 原话："one to three sentences long"、"split long text into shorter pieces"）。
+    另外两条配套：**预算满了就停掉 LLM 生成**（否则干等，56.7 s → 5.3 s）；**合成前洗掉 markdown/emoji**（否则会念出 "asterisk"）。
+    上限用环境变量可调（`CARAMEL_MAX_REPLY_WORDS` / `CARAMEL_MAX_TTS_WORDS`）。
 14. **优先扩展 upstream，不平行重造**：评估「上游是不是已经能做这事」要读到**端点级**（列它的路由与前端调用），不能只跑个冒烟测试就下结论。缺的那一段用**继承 + 注入**的方式补（如 `local/scripts/chat_web.py` 继承 `web.py` 的 Handler），这样上游的 UI、播放列表、主题与后续修复红利都能直接接上。
 
 ---

@@ -242,6 +242,151 @@ def strip_pause_tags(text: str) -> str:
     """把 <p:500> 这类停顿标签从**字幕文本**里去掉（合成时保留，字幕上不显示）。"""
     return re.sub(r"\s{2,}", " ", PAUSE_TAG_RE.sub("", text)).strip()
 
+# ---------------------------------------------------------------- 长度闸门
+#
+# 上游 README 的实测口径（作者原话 + 数据，本项目引用不改上游文件）：
+#   · "Make each line its own file, one to three sentences long, since long text causes more mistakes."
+#   · 错词率 / 自然度：long replies 8.5% / 3.33，short exchanges 2.1% / 3.81，scripted calls 1.5% / 4.08
+#   · "Long replies. They cause 59% of all the mistakes ... split long text into shorter pieces."
+#   · 长度 → 音频时长：5 词≈2 s，14 词≈3.5 s，32 词≈9 s
+# ⇒ 两条处方：**回复要短**（提示词写死上限 + 回复后校验）+ **合成按 1–3 句切块**。
+# 数字都能用环境变量调（CARAMEL_MAX_REPLY_WORDS / CARAMEL_MAX_TTS_WORDS）。
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        v = int((os.environ.get(name) or "").strip())
+        return v if v > 0 else default
+    except Exception:  # noqa: BLE001
+        return default
+
+
+MAX_REPLY_WORDS = _int_env("CARAMEL_MAX_REPLY_WORDS", 32)
+MAX_TTS_WORDS = _int_env("CARAMEL_MAX_TTS_WORDS", 28)
+
+_MD_FENCE = re.compile(r"```.*?```", re.S)
+_MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_MD_CODE = re.compile(r"`([^`]*)`")
+_MD_BOLD = re.compile(r"\*\*([^*]+)\*\*|__([^_]+)__")
+_MD_ITAL = re.compile(r"(?<![\w*])\*([^*\n]+)\*(?!\*)|(?<!\w)_([^_\n]+)_(?!\w)")
+_MD_HEAD = re.compile(r"^\s{0,3}#{1,6}\s*", re.M)
+_MD_BULLET = re.compile(r"^\s{0,3}(?:[-*+]\s+|\d+[.)]\s+)", re.M)
+_MD_QUOTE = re.compile(r"^\s{0,3}>\s?", re.M)
+_MD_RULE = re.compile(r"^\s{0,3}(?:[-*_]\s*){3,}$", re.M)
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF←-⇿⌀-⏿]+")
+
+
+def strip_markup(text: str) -> str:
+    """把 markdown / emoji 洗成「能念出来」的纯文本。
+
+    大模型爱回粗体、列表、代码块、emoji —— 直接念出来会听到 "asterisk" 或者一串乱码，
+    听感立刻变差（上游目标：清晰、自然）。只影响**要念的文本**，字幕另存一份。
+    """
+    t = _MD_FENCE.sub(" ", text or "")
+    t = _MD_LINK.sub(r"\1", t)
+    t = _MD_CODE.sub(r"\1", t)
+    t = _MD_BOLD.sub(lambda m: m.group(1) or m.group(2), t)
+    t = _MD_ITAL.sub(lambda m: m.group(1) or m.group(2), t)
+    t = _MD_RULE.sub(" ", t)
+    t = _MD_HEAD.sub("", t)
+    t = _MD_BULLET.sub("", t)
+    t = _MD_QUOTE.sub("", t)
+    t = _EMOJI.sub(" ", t)
+    t = re.sub(r"[ \t]+", " ", t)
+    t = re.sub(r"\n{2,}", "\n", t)
+    return t.strip()
+
+
+def word_count(text: str) -> int:
+    """要念出来的词数（不算停顿标签、不算标点）。"""
+    t = PAUSE_TAG_RE.sub(" ", text or "")
+    t = re.sub(r"[^\w'’-]+", " ", t, flags=re.U)
+    return len([w for w in t.split() if w])
+
+
+def split_sentences(text: str) -> list:
+    """按句切（句末标点；数字里的点不算句号，3.5 不会被切开）。"""
+    t = re.sub(r"\s+", " ", (text or "").strip())
+    if not t:
+        return []
+    parts = re.split(r"(?<![0-9])(?<=[.!?…])\s+", t)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _split_long_sentence(sent: str, max_words: int) -> list:
+    """一句太长 → 先按逗号/分号/冒号/破折号切；还长就按词边界切（绝不切半词）。"""
+    words = sent.split()
+    if len(words) <= max_words:
+        return [sent]
+    clauses = re.split(r"(?<=[,;:—–])\s+", sent)
+    out, cur, cur_w = [], [], 0
+    for cl in clauses:
+        w = word_count(cl)
+        if cur and cur_w + w > max_words:
+            out.append(" ".join(cur))
+            cur, cur_w = [], 0
+        if w > max_words:
+            cl_words = cl.split()
+            for i in range(0, len(cl_words), max_words):
+                out.append(" ".join(cl_words[i:i + max_words]))
+            continue
+        cur.append(cl)
+        cur_w += w
+    if cur:
+        out.append(" ".join(cur))
+    return [c for c in out if c.strip()]
+
+
+def split_for_tts(text: str, max_words: int = MAX_TTS_WORDS, max_sentences: int = 3) -> list:
+    """按上游最佳实践切块：**1–3 句、每块 ≤ max_words 词**。
+
+    upstream README：long replies 错词率 8.5%（naturalness 3.33），short exchanges 2.1%（3.81）；
+    "Long replies cause 59% of all the mistakes ... split long text into shorter pieces."
+    """
+    clean = strip_markup(text)
+    if not clean:
+        return []
+    pieces = []
+    for s in split_sentences(clean):
+        pieces.extend(_split_long_sentence(s, max_words))
+    chunks, cur, cur_w, cur_n = [], [], 0, 0
+    for p in pieces:
+        w = word_count(p)
+        if cur and (cur_w + w > max_words or cur_n >= max_sentences):
+            chunks.append(" ".join(cur))
+            cur, cur_w, cur_n = [], 0, 0
+        cur.append(p)
+        cur_w += w
+        cur_n += 1
+    if cur:
+        chunks.append(" ".join(cur))
+    return chunks
+
+
+def limit_reply(text: str, max_words: int = MAX_REPLY_WORDS) -> tuple:
+    """把回复压到词数上限内。返回 (文本, 是否被截断, 实际词数)。
+
+    截断只发生在**句子边界**；一句本身太长才按词边界裁（绝不切半词）。
+    """
+    clean = strip_markup(text)
+    if not clean:
+        return "", False, 0
+    sents = split_sentences(clean)
+    kept, total = [], 0
+    for s in sents:
+        w = word_count(s)
+        if total + w > max_words:
+            if not kept:                 # 第一句就超了 → 按词边界裁一刀，别整轮没声音
+                head = " ".join(s.split()[:max_words])
+                kept.append(head)
+                total = word_count(head)
+            break
+        kept.append(s)
+        total += w
+    out = " ".join(kept).strip()
+    orig = word_count(clean)
+    now = word_count(out)
+    return out, now < orig, now
+
 
 # ---------------------------------------------------------------- 应答脑（LLM）
 #
@@ -316,14 +461,24 @@ def _llm_prompt(text: str, level: str, role: str, history: list) -> tuple:
     """构造 (system, messages)。"""
     role_prompt = {
         "tutor": ("You are an English speaking coach for a Chinese learner. "
-                  "Reply in natural spoken English, 1-3 short sentences. "
+                  "Reply in natural spoken English, 1-2 short sentences. "
                   "If the learner made a mistake, correct it briefly after your reply. "
                   "Always end with a question to keep the conversation going."),
         "partner": ("You are a friendly conversation partner. Reply in natural spoken English, "
-                    "1-3 short sentences, and always end with a question."),
+                    "1-2 short sentences, and always end with a question."),
         "interviewer": ("You are an English job interviewer. Ask one short question at a time "
                         "and follow up. Reply in natural spoken English."),
     }.get(role, "You are a friendly English conversation partner.")
+
+    # 上游 README 的实测口径：长回复错词率 8.5%、naturalness 3.33；短回复 2.1% / 3.81，
+    # 且「Long replies cause 59% of all the mistakes」⇒ 长度必须**在提示词里就写死**：
+    # 事后截断救不回已经生成的音频质量，得让模型一开始就别写长。
+    role_prompt = (
+        "%s HARD LIMIT: reply in at most %d words (aim for 12-22 words) and at most 2 sentences. "
+        "The speech model reads short lines far more accurately than long paragraphs, so a long "
+        "reply sounds broken. Plain spoken text only: no markdown, no bullet lists, no code, "
+        "no emoji, no links, no headings." % (role_prompt, MAX_REPLY_WORDS)
+    )
 
     # 上游 README 的提示词点明了关键：笑声与换气是模型自己加的，没有标签 ——
     # 触发条件是**文本本身要像人说话**（犹豫、口语、停顿），干净书面句不会带出来。
@@ -616,6 +771,9 @@ def main() -> int:
         t0 = time.perf_counter()
         if brain_kind == "llm":
             reply = llm_reply(text, args.level, args.role, history)
+            reply, cut_reply, n_words = limit_reply(reply)
+            if cut_reply:
+                log("    (reply cut to %d words)" % n_words)
         elif brain_kind == "script":
             reply = script_reply(text, script_lines, state)
         else:

@@ -170,9 +170,28 @@ async function main() {
     throw new Error("Pi 里没有这个模型：" + req.provider + "/" + req.model +
       (avail.length ? "（可用：" + avail.slice(0, 12).join(", ") + "）" : "（该 provider 无模型）"));
   }
+  // pi-ai 的 Message 契约（types.d.ts）：
+  //   UserMessage.content      = string | (TextContent | ImageContent)[]
+  //   AssistantMessage.content = (TextContent | ThinkingContent | ToolCall)[]   ← 必须是数组
+  // 我们历史里的 assistant 消息是纯字符串 → pi-ai 的 transformMessages 里
+  // assistantMsg.content.flatMap(...) 直接抛 TypeError（**多轮对话必炸**）。
+  const toContent = (m) => {
+    const c = m.content;
+    if (typeof c === "string") { return c; }
+    if (Array.isArray(c)) {
+      return c.filter((b) => b && b.type === "text" && typeof b.text === "string")
+              .map((b) => ({ type: "text", text: b.text }));
+    }
+    return "";
+  };
   const context = {
     systemPrompt: req.system || "",
-    messages: (req.messages || []).map((m) => ({ role: m.role || "user", content: m.content || "" })),
+    messages: (req.messages || []).map((m) => {
+      const role = m.role || "user";
+      const content = toContent(m);
+      // assistant 的 content 必须是块数组；user/system 用字符串即可
+      return { role: role, content: role === "assistant" ? [{ type: "text", text: content }] : content };
+    }),
   };
   const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
   const provider = models.getProvider(req.provider);

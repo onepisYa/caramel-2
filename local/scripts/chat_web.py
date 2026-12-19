@@ -365,6 +365,9 @@ CHAT_PANEL = r"""
           reply += j.text || "";
           tAi.txt.textContent = reply;
           logEl.scrollTop = logEl.scrollHeight;
+        } else if (ev === "cut") {
+          reply = j.text || reply;      // 超上限被截断：字幕跟声音对齐
+          tAi.txt.textContent = reply;
         } else if (ev === "pcm") {
           if (!first) { first = Date.now(); status("首声 " + (first - t0) + " ms（端到端）"); }
           pushPcm(b64bytes(j.b64), sr, state);
@@ -408,8 +411,13 @@ CHAT_PANEL = r"""
         tMine.rbtn.onclick = function () { reseed(tMine, tr, mine, payload.style); };
         var who = (fin && fin.llm) ? (fin.llm.provider + "/" + fin.llm.model + " · " +
                     (fin.llm.engine === "pi-ai" ? "Pi引擎" : "原生")) : "";
+        var wtxt = "";
+        if (fin && fin.reply_words != null) {
+          wtxt = " · " + fin.reply_words + " 词 / 上限 " + fin.reply_limit +
+                  (fin.truncated ? "（已截断）" : "");
+        }
         status("首声 " + (first - t0) + " ms（端到端）· 全程 " + total + " ms" +
-               (who ? " · " + who : "") + " · 每句都可点「回放」");
+               (who ? " · " + who : "") + wtxt + " · 每句都可点「回放」");
       });
     }).catch(function (e) { status("失败：" + e.message); });
   }
@@ -432,7 +440,9 @@ CHAT_PANEL = r"""
       tMine.rbtn.disabled = false;
       tAi.rbtn.onclick = function () { reseed(tAi, j.reply, partner, payload.style); };
       tMine.rbtn.onclick = function () { reseed(tMine, j.transcript, mine, payload.style); };
-      status("全程 " + j.total + " s · 合成 " + j.tts_elapsed.toFixed(2) + " s");
+      var wt = (j.reply_words != null) ? (" · " + j.reply_words + " 词 / 上限 " + j.reply_limit +
+                  (j.truncated ? "（已截断）" : "")) : "";
+      status("全程 " + j.total + " s · 合成 " + j.tts_elapsed.toFixed(2) + " s" + wt);
     }).catch(function (e) { status("失败：" + e.message); });
   }
 
@@ -618,7 +628,7 @@ def model_override(pick: str) -> dict:
 
 
 def analyze_turn(req: dict) -> tuple:
-    """一轮对话的前半段：识别 + 应答（不含合成）。返回 (transcript, reply)。"""
+    """一轮对话的前半段：识别 + 应答（不含合成）。返回 (transcript, reply, stats)。"""
     audio_b64 = req.get("audio_b64")
     if audio_b64:
         wav = decode_audio(audio_b64)
@@ -641,13 +651,17 @@ def analyze_turn(req: dict) -> tuple:
     if reply.startswith("LLM brain"):
         # 大脑不可用（如限流 429）时不要把错误串当台词合成出来
         raise ValueError("应答大脑暂时不可用：" + reply.replace("LLM brain", "").strip(" :"))
-    return transcript, reply
+    # 长度闸门：上游实测长回复错词率 8.5%（短回复 2.1%）⇒ 超上限就按句截断，
+    # 截完再送去合成，音频里不会出现超长难听的一段。
+    reply, cut_reply, n_words = voice_loop.limit_reply(reply)
+    stats = {"reply_words": n_words, "reply_limit": voice_loop.MAX_REPLY_WORDS, "truncated": cut_reply}
+    return transcript, reply, stats
 
 
 def chat_pipeline(server, req: dict) -> dict:
     """整段模式：识别 → 应答 → 一次性合成（语气可选）。"""
     t0 = time.perf_counter()
-    transcript, reply = analyze_turn(req)
+    transcript, reply, stats = analyze_turn(req)
     voice = req.get("partner_voice") or req.get("voice") or VOICES[0]
     style = req.get("style") or "normal"
     try:
@@ -667,30 +681,29 @@ def chat_pipeline(server, req: dict) -> dict:
         "total": round(time.perf_counter() - t0, 2),
         "partner_voice": voice,
         "model_pick": req.get("model_pick") or "",
+        "reply_words": stats.get("reply_words"),
+        "reply_limit": stats.get("reply_limit"),
+        "truncated": bool(stats.get("truncated")),
     }
 
 
 def split_sentences(text: str, max_chars: int = 220) -> list:
-    """upstream 明确：长文本错词率显著上升（长回复占全部错误 59%）⇒ 按句切开再逐段合成。"""
-    parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
-    chunks, cur = [], ""
-    for p in parts:
-        if not p:
-            continue
-        if cur and len(cur) + len(p) + 1 > max_chars:
-            chunks.append(cur)
-            cur = p
-        else:
-            cur = (cur + " " + p).strip()
-    if cur:
-        chunks.append(cur)
-    return chunks or [(text or "").strip()]
+    """按上游最佳实践切块：**1–3 句、每块 ≤ 28 词**（实现在 voice-loop.split_for_tts）。
+
+    upstream README 的实测口径：
+      · 错词率 / 自然度：long replies 8.5% / 3.33，short exchanges 2.1% / 3.81，scripted calls 1.5% / 4.08
+      · "Long replies. They cause 59% of all the mistakes ... split long text into shorter pieces."
+      · 作者的处方："Make each line its own file, one to three sentences long"
+    """
+    return voice_loop.split_for_tts(text)
 
 
 def synthesize(server, text: str, voice: str, style: str, best_of: int = 1,
                seed=None, out_name: str = None):
     """按句切分 → 逐段合成 → 拼成一个 wav。返回 (path, duration, elapsed)。"""
-    chunks = split_sentences(text)
+    chunks = [c for c in split_sentences(text) if c.strip()]
+    if not chunks:
+        raise ValueError("没有可念的内容（洗掉 markdown 之后是空的）。")
     pieces, total, first = [], 0.0, None
     for i, c in enumerate(chunks):
         name = out_name if (out_name and i == 0) else ("%s_p%d" % (out_name or "chat_tmp", i))
@@ -896,41 +909,111 @@ class ChatHandler(upstream_web.Handler):
         except Exception:  # noqa: BLE001
             pass
 
-        ev_q = queue.Queue()      # ('delta'|'pcm'|'reply'|'error'|'done', 值)
+        ev_q = queue.Queue()      # ('delta'|'pcm'|'reply'|'cut'|'error'|'done', 值)
         sent_q = queue.Queue()    # 一句一句的文本，交给合成线程
+        stats = {"chunks": 0}     # 实际送去合成的块数
 
         def llm_producer():
+            """LLM → 句子 → 合成队列。
+
+            长度闸门（上游实测：长回复错词率 8.5%、短回复 2.1%）：
+              · **放不进预算的句子根本不送去合成** ⇒ 超出的部分不会变成难听的音频；
+              · 字幕也截到同一处（字幕 = 声音）；
+              · **预算满了就停掉 LLM 生成**（否则模型还在写长文，白等几十秒）。
+            """
             buf = ""
+            budget = voice_loop.MAX_REPLY_WORDS
+            used = 0
+            kept = []          # 已送去合成的句子（已洗掉 markdown）
+            cut = [False]      # 闭包里要改，用单元素 list 装着
+            final_text = [""]
+            errored = [False]
+
+            def take(sents):
+                nonlocal used
+                for s in sents:
+                    w = voice_loop.word_count(s)
+                    if used + w > budget:
+                        cut[0] = True
+                        continue
+                    clean = voice_loop.strip_markup(s)   # 合成前把 markdown 洗掉
+                    if not clean.strip():
+                        continue                        # 纯 emoji / 纯符号 → 没有可念的内容
+                    used += w
+                    kept.append(clean)
+                    sent_q.put(clean)
+
+            def flush_tail():
+                """最后那句不完整的：按预算决定念不念。"""
+                nonlocal used, buf
+                if not buf.strip():
+                    return
+                s = buf.strip()
+                w = voice_loop.word_count(s)
+                if used + w > budget:
+                    cut[0] = True
+                    if not kept:          # 一句都没说 → 裁一刀，别整轮没声音
+                        head = " ".join(s.split()[:budget])
+                        clean = voice_loop.strip_markup(head)
+                        if clean.strip():
+                            kept.append(clean)
+                            used = budget
+                            sent_q.put(clean)
+                else:
+                    clean = voice_loop.strip_markup(s)
+                    if not clean.strip():
+                        buf = ""
+                        return
+                    used += w
+                    kept.append(clean)
+                    sent_q.put(clean)
+                buf = ""
+
             try:
                 for kind, val in voice_loop.llm_reply_stream(transcript, level, role, hist,
                                                               override=override):
                     if kind == "meta":
                         ev_q.put(("meta", val))
                     elif kind == "delta":
+                        if cut[0]:
+                            break              # 预算满了：**停掉 LLM 生成**（省时间省 token）
                         ev_q.put(("delta", val))
                         buf += val
                         sents, buf = voice_loop.split_incremental(buf)
-                        for s in sents:
-                            sent_q.put(s)
+                        take(sents)
                     elif kind == "final":
+                        final_text[0] = val
                         # final 必须 == 已发出的 delta 拼接；只补真正多出来的尾巴，
                         # 整段重发会导致同一句被合成两遍
-                        if val.startswith(buf):
+                        if not cut[0] and val.startswith(buf):
                             tail = val[len(buf):]
                             if tail:
                                 ev_q.put(("delta", tail))
                                 buf += tail
                                 sents, buf = voice_loop.split_incremental(buf)
-                                for s in sents:
-                                    sent_q.put(s)
-                        ev_q.put(("reply", val.strip()))
+                                take(sents)
                     elif kind == "error":
-                        ev_q.put(("error", val))
+                        if not cut[0]:      # 预算满了是我们主动停的，产生的报错不算失败
+                            errored[0] = True
+                            ev_q.put(("error", val))
             except Exception as exc:  # noqa: BLE001
-                ev_q.put(("error", "应答脑异常：" + str(exc)))
+                if not cut[0]:          # 同上：主动停掉的生成不算失败
+                    errored[0] = True
+                    ev_q.put(("error", "应答脑异常：" + str(exc)))
             finally:
-                if buf.strip():
-                    sent_q.put(buf.strip())
+                # 收尾永远不能卡住合成线程：哪怕 flush_tail 炸了，也要把 None 送出去
+                try:
+                    flush_tail()
+                    if not errored[0]:
+                        text = " ".join(kept) if cut[0] else (
+                            voice_loop.strip_markup(final_text[0].strip()) or " ".join(kept))
+                        if cut[0]:
+                            ev_q.put(("cut", {"text": text}))
+                        ev_q.put(("reply", {"text": text,
+                                            "words": voice_loop.word_count(text),
+                                            "truncated": cut[0]}))
+                except Exception:  # noqa: BLE001
+                    pass
                 sent_q.put(None)
 
         def tts_worker():
@@ -939,6 +1022,7 @@ class ChatHandler(upstream_web.Handler):
                     s = sent_q.get()
                     if s is None:
                         break
+                    stats["chunks"] += 1
                     for chunk in voice_loop.stream_with_style(self.server.engine, s, voice, style):
                         ev_q.put(("pcm", chunk))
             except Exception as exc:  # noqa: BLE001
@@ -950,6 +1034,7 @@ class ChatHandler(upstream_web.Handler):
         self.server.model.submit(tts_worker)
 
         pieces, reply, meta = [], "", {}
+        reply_stats = {}
         t_llm_first = t_pcm_first = None
         try:
             while True:
@@ -960,8 +1045,11 @@ class ChatHandler(upstream_web.Handler):
                     self._sse("delta", {"text": val})
                 elif kind == "meta":
                     meta = val or {}
+                elif kind == "cut":
+                    self._sse("cut", {"text": (val or {}).get("text") or ""})
                 elif kind == "reply":
-                    reply = val
+                    reply = (val or {}).get("text") or ""
+                    reply_stats = val or {}
                 elif kind == "pcm":
                     if t_pcm_first is None:
                         t_pcm_first = time.perf_counter()
@@ -990,6 +1078,10 @@ class ChatHandler(upstream_web.Handler):
             "voice": voice,
             "style": style,
             "llm": meta,
+            "reply_words": reply_stats.get("words"),
+            "reply_limit": voice_loop.MAX_REPLY_WORDS,
+            "truncated": bool(reply_stats.get("truncated")),
+            "tts_chunks": stats["chunks"],
             "llm_first_ms": int((t_llm_first - t0) * 1000) if t_llm_first else None,
             "first_audio_ms": int((t_pcm_first - t0) * 1000) if t_pcm_first else None,
             "total_ms": int((time.perf_counter() - t0) * 1000),
@@ -998,7 +1090,7 @@ class ChatHandler(upstream_web.Handler):
     def _handle_stream_pcm(self, req):
         """旧协议：整段 LLM + 裸 PCM body（字幕在响应头）。给脚本化调用用。"""
         try:
-            transcript, reply = self.server.work.submit(analyze_turn, req).result()
+            transcript, reply, stats = self.server.work.submit(analyze_turn, req).result()
         except Exception as exc:  # noqa: BLE001
             err = json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
             self._send(400, "application/json", err)
@@ -1015,6 +1107,8 @@ class ChatHandler(upstream_web.Handler):
         self.send_header("X-Reply", base64.b64encode(voice_loop.strip_pause_tags(reply).encode("utf-8")).decode("ascii"))
         self.send_header("X-Sample-Rate", str(SAMPLE_RATE))
         self.send_header("X-Partner-File", fname)
+        self.send_header("X-Reply-Words", str(stats.get("reply_words")))
+        self.send_header("X-Reply-Limit", str(stats.get("reply_limit")))
         self.end_headers()
         pieces = []
         done = False

@@ -462,6 +462,35 @@ EOF
 | 麦克风没权限 | macOS 隐私设置 | 系统设置 → 隐私与安全性 → 麦克声 → 允许你的终端 |
 | 录到了但转写是空的 | 说话太轻或离麦太远（安静房间底噪约 -49 dBFS） | 靠近一点说，或把 `--silence` 调小到 2.0；底噪高于 -45 dB 时加 `--asr-model base.en` |
 
+### 3.5.1 回复长度闸门（为什么对话台的回复总是很短）
+
+上游 README 写得很清楚（作者的实测，我们照抄执行）：
+
+| 上游实测口径 | 数据 |
+|---|---|
+| 错词率：long replies | **8.5%** |
+| 错词率：short exchanges | 2.1% |
+| 错词率：scripted calls | 1.5% |
+| 自然度 UTMOS：long replies / short exchanges | 3.33 / 3.81 |
+| 作者原话 | "Long replies. They cause **59% of all the mistakes** … split long text into shorter pieces." |
+| 作者原话 | "Make each line its own file, **one to three sentences long**, since long text causes more mistakes." |
+
+所以我们做了**三道闸**（都在 `local/scripts/voice-loop.py` 与 `local/scripts/chat_web.py` 里，不改上游任何文件）：
+
+1. **提示词里写死上限**：system prompt 里明确 "at most 32 words, at most 2 sentences, plain text only"。
+   让模型一开始就别写长，比事后截断有效得多。
+2. **回复后校验并截断**：超上限就在**句子边界**截断（绝不切半词），状态栏会显示 `28 词 / 上限 32（已截断）`。
+3. **合成按 1–3 句切块**：每块 ≤ 28 词再送进模型 —— 这才是上游说的 "split long text into shorter pieces"。
+
+顺带把 **markdown / emoji 洗掉**再念：模型爱回粗体、列表、代码块、😄，直接念出来会听到 "asterisk" 或乱码，听感立刻变差。
+
+| 想改 | 改哪儿 |
+|---|---|
+| 回复上限（词） | 环境变量 `CARAMEL_MAX_REPLY_WORDS`（默认 32） |
+| 合成块大小（词） | 环境变量 `CARAMEL_MAX_TTS_WORDS`（默认 28） |
+
+> **为什么预算满了要"停掉 LLM 生成"**：不然模型还在写长文，你只能干等（实测：同样问句，截断后整轮 5.3 s vs 不截断 56.7 s）。
+
 ### 3.6 换个大模型 / 分享给别人（provider 配置）
 
 对话台的「应答脑」用的是**文本大模型**，跟语音模型是两回事。语音模型固定是 Caramel-2（本地离线），**文本模型随便换**。

@@ -44,4 +44,11 @@ node local/scripts/pi_ai_bridge.mjs --check              # 探测 Pi 的 pi-ai �
 在 UI 选中的 `provider|model` **只覆盖 provider + model**，`base_url`/key/协议仍按该 provider 自己的配置走 ⇒
 **Pi 用它那套、这边可以用另一套**。
 
+## 回复长度闸门（照上游 README 的最佳实践）
+
+上游实测：**long replies 错词率 8.5%、short exchanges 2.1%**，且「Long replies cause 59% of all the mistakes」，
+作者处方是「one to three sentences long … split long text into shorter pieces」。
+所以我们做三道闸：**提示词写死 ≤32 词** + **回复后按句边界截断** + **合成按 1–3 句切块（≤28 词）**，
+再把 markdown/emoji 洗掉再念。上限可用 `env CARAMEL_MAX_REPLY_WORDS` / `CARAMEL_MAX_TTS_WORDS` 调。
+
 详细用法见 `local/docs/MANUAL.md`；过程、事故与维护规则见 `local/docs/OPERATIONS.md`。
