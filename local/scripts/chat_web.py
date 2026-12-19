@@ -41,6 +41,7 @@ sys.path.insert(0, str(PROJ))
 sys.path.insert(0, str(SCRIPTS))
 
 import llm_client  # noqa: E402  多 provider 客户端（模型目录 / 引擎判定）
+import turn_log  # noqa: E402  试用调试日志（local/debug/，已 gitignore）
 import web as upstream_web  # noqa: E402  upstream 自己的网页实现
 from caramel import OUT_DIR, SAMPLE_RATE, STYLES, VOICES, CaramelEngine  # noqa: E402
 
@@ -456,7 +457,16 @@ CHAT_PANEL = r"""
       var o1 = document.createElement("option"); o1.value = v; o1.textContent = v; voiceSel.appendChild(o1);
       var o2 = document.createElement("option"); o2.value = v; o2.textContent = v; mineSel.appendChild(o2);
     });
-    cfgd.styles.forEach(function (s) {
+    // 常用的排前面，其余仍可选（上游支持的语气一个不删）
+    var STYLE_ORDER = ["normal", "happy", "thinking"];
+    var styles = cfgd.styles.slice();
+    styles.sort(function (a, b) {
+      var ia = STYLE_ORDER.indexOf(a), ib = STYLE_ORDER.indexOf(b);
+      if (ia < 0) { ia = 99; }
+      if (ib < 0) { ib = 99; }
+      return ia - ib;
+    });
+    styles.forEach(function (s) {
       var o = document.createElement("option"); o.value = s; o.textContent = s; styleSel.appendChild(o);
     });
     if (cfgd.voices.indexOf("caramel-2-female") >= 0) { voiceSel.value = "caramel-2-female"; }
@@ -668,6 +678,24 @@ def chat_pipeline(server, req: dict) -> dict:
     path, duration, elapsed = synthesize(server, reply, voice, style, best_of=best_of,
                                           out_name="chat_%s" % hashlib.sha1(
                                               ("%s|%s|%s" % (reply, voice, style)).encode("utf-8")).hexdigest()[:16])
+    try:
+        samples, _sr = sf.read(str(path), always_2d=False)
+    except Exception:  # noqa: BLE001
+        samples = np.zeros(0, dtype=np.float32)
+    turn_log.record(
+        mode="whole",
+        transcript=transcript,
+        reply=reply,
+        style=style,
+        voice=voice,
+        model_pick=req.get("model_pick") or "",
+        reply_words=stats.get("reply_words"),
+        tts_batches=stats.get("tts_batches"),
+        truncated=bool(stats.get("truncated")),
+        total_ms=int((time.perf_counter() - t0) * 1000),
+        file=path.name,
+        audio=turn_log.audio_stats(samples, SAMPLE_RATE),
+    )
     return {
         "transcript": transcript,
         "reply": reply,
@@ -749,7 +777,7 @@ def speak_cached(server, req: dict) -> dict:
 def _stream_producer(engine, text: str, voice: str, q, style: str = "normal") -> None:
     """在 MLX 线程里跑流式合成，把音频块塞进队列（HTTP 线程只负责写 socket）。"""
     try:
-        for chunk in voice_loop.stream_with_style(engine, text, voice, style):
+        for chunk in voice_loop.master_stream(voice_loop.stream_with_style(engine, text, voice, style)):
             q.put(chunk)
         q.put(None)
     except Exception as exc:  # noqa: BLE001
@@ -1016,7 +1044,8 @@ class ChatHandler(upstream_web.Handler):
                 if stats["chunks"] >= voice_loop.MAX_TTS_BATCHES:
                     return                      # 保险丝：不再多合成
                 stats["chunks"] += 1
-                for chunk in voice_loop.stream_with_style(self.server.engine, batch, voice, style):
+                for chunk in voice_loop.master_stream(
+                        voice_loop.stream_with_style(self.server.engine, batch, voice, style)):
                     ev_q.put(("pcm", chunk))
 
             def fits(text):
@@ -1103,14 +1132,15 @@ class ChatHandler(upstream_web.Handler):
         except (BrokenPipeError, ConnectionResetError):
             return
         fname = ""
+        merged = np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)
         if pieces and reply:
             fname = "chat_%s.wav" % hashlib.sha1(
                 ("%s|%s|%s|stream" % (reply, voice, style)).encode("utf-8")).hexdigest()[:16]
             try:
-                sf.write(str(OUT_DIR / fname), np.concatenate(pieces), SAMPLE_RATE, subtype="PCM_24")
+                sf.write(str(OUT_DIR / fname), merged, SAMPLE_RATE, subtype="PCM_24")
             except Exception:  # noqa: BLE001
                 fname = ""
-        self._sse("final", {
+        final = {
             "transcript": transcript,
             "reply": reply,
             "display": voice_loop.strip_pause_tags(reply),
@@ -1126,7 +1156,24 @@ class ChatHandler(upstream_web.Handler):
             "llm_first_ms": int((t_llm_first - t0) * 1000) if t_llm_first else None,
             "first_audio_ms": int((t_pcm_first - t0) * 1000) if t_pcm_first else None,
             "total_ms": int((time.perf_counter() - t0) * 1000),
-        })
+        }
+        turn_log.record(
+            mode="stream",
+            transcript=transcript,
+            reply=reply,
+            style=style,
+            voice=voice,
+            llm=meta,
+            reply_words=reply_stats.get("words"),
+            tts_batches=stats["chunks"],
+            truncated=bool(reply_stats.get("truncated")),
+            llm_first_ms=final["llm_first_ms"],
+            first_audio_ms=final["first_audio_ms"],
+            total_ms=final["total_ms"],
+            file=fname,
+            audio=turn_log.audio_stats(merged, SAMPLE_RATE),
+        )
+        self._sse("final", final)
 
     def _handle_stream_pcm(self, req):
         """旧协议：整段 LLM + 裸 PCM body（字幕在响应头）。给脚本化调用用。"""

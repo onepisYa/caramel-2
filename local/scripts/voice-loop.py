@@ -40,6 +40,7 @@ from caramel import SAMPLE_RATE, VOICES, CaramelEngine  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import llm_client  # noqa: E402  多 provider × 多协议客户端
+import turn_log  # noqa: E402  试用调试日志（local/debug/，已 gitignore）
 
 WHISPER_IDX = os.environ.get("PIP_INDEX") or "https://pypi.org/simple"
 ASR_ENV = dict(os.environ)
@@ -431,12 +432,11 @@ def _llm_prompt(text: str, level: str, role: str, history: list) -> tuple:
         % (role_prompt, MAX_REPLY_WORDS)
     )
 
-    # 笑声与换气没有标签可写，唯一的触发条件是文本本身像人说话 —— 这些口水词别当脏 prompt 删掉。
+    # 口语化是唯一能触发笑声与换气的手段（上游没有对应标签）；
+    # 但重手法反而会让声音发虚 —— 轻量一点：短句 + 偶一个填充词，不要求拖尾、不写停顿标签。
     style_prompt = (
-        " Sound like a person on a phone call, not a textbook: use the occasional "
-        "\"um,\" or \"I...\", let a thought trail off, and insert <p:500> where a "
-        "person would pause for a beat. Write numbers out as words. Never write "
-        "pause tags other than <p:500>."
+        " Sound like a person talking, not reading: keep it short and plain, and use "
+        "a filler word like \"um\" at most once. Write numbers out as words."
     )
     role_prompt = role_prompt + style_prompt
 
@@ -514,8 +514,29 @@ def llm_reply(text: str, level: str, role: str, history: list, override: dict | 
             err = val
     return "".join(parts).strip() or err
 
+def master_stream(chunks, rate: int = SAMPLE_RATE):
+    """给流式 PCM 补上上游的响度母带。
+
+    为什么必须补：upstream 的 generate() 走 _master_audio（72 Hz 高通 + 2.7 kHz 存在感
+    提升 + Opus 往返 + 归一到 -16 LUFS），而 engine.stream() / _patches **完全绕过母带**。
+    实测同一句话：stream 出来 -30.6 LUFS，generate 出来 -16.05 LUFS —— 差 14.5 dB，
+    听着就是「悄悄话」。上游文件零改动 ⇒ 在这里补等价处理。
+    """
+    from caramel import _master_audio
+    buf = []
+    for c in chunks:
+        buf.append(np.asarray(c, dtype=np.float32))
+    if not buf:
+        return
+    audio = np.concatenate(buf) if len(buf) > 1 else buf[0]
+    out = _master_audio(audio, rate)
+    step = 8192
+    for i in range(0, len(out), step):
+        yield out[i:i + step].astype(np.float32)
+
+
 def stream_with_style(engine, text: str, voice: str, style: str = "normal"):
-    """按指定语气流式合成。
+    """按指定语气流式合成（输出已做响度母带）。
 
     upstream 的 engine.stream() 把语气**硬编码成 normal**（caramel.py:790），所以网页上的
     语气选择器以前是灰的。这里照抄 upstream stream() 的分块逻辑，但改调它的
@@ -528,7 +549,7 @@ def stream_with_style(engine, text: str, voice: str, style: str = "normal"):
         style = "normal"
     patches = getattr(engine, "_patches", None)
     if patches is None:
-        yield from engine.stream(text, voice)
+        yield from master_stream(engine.stream(text, voice))
         return
     state, pending = {}, []
     for patch in patches(text, voice, 697, 7, style, "cosine125_180"):
@@ -549,9 +570,11 @@ def script_reply(text: str, lines: list, state: dict) -> str:
 
 
 # ---------------------------------------------------------------- 说话
-def speak_stream(engine: CaramelEngine, text: str, voice: str, gain: str,
+def speak_stream(engine: CaramelEngine, text: str, voice: str, tone: str,
                  out_wav: Path | None, play: bool) -> tuple:
-    """流式合成 + 边生成边播。返回 (首声延迟秒, 总时长秒)。"""
+    """流式合成 + 边生成边播。返回 (首声延迟秒, 总时长秒)。  
+    音量已由 master_stream 归一到 -16 LUFS，不再额外加增益。
+    """
     import soundfile as sf
 
     player = None
@@ -570,17 +593,11 @@ def speak_stream(engine: CaramelEngine, text: str, voice: str, gain: str,
     t0 = time.perf_counter()
     first = None
     total = 0
-    fixed_gain = 1.0
     chunks = []
-    for chunk in engine.stream(text, voice):
+    for chunk in master_stream(stream_with_style(engine, text, voice, tone)):
         if first is None:
             first = time.perf_counter() - t0
-            if gain == "auto":
-                peak = float(np.max(np.abs(chunk))) if chunk.size else 0.0
-                fixed_gain = float(np.clip(0.6 / peak, 1.0, 6.0)) if peak > 0.01 else 1.0
-            else:
-                fixed_gain = float(gain)
-        data = np.clip(chunk * fixed_gain, -1.0, 1.0)
+        data = np.clip(chunk, -1.0, 1.0)
         chunks.append(data)
         if wav_file is not None:
             wav_file.write(data)
@@ -603,8 +620,7 @@ def speak_batches(engine, batches: list, voice: str, gain, outdir, turn: int, pl
 
     为什么要合并：每批是模型**独立**的一次生成（上游口径：split long text into shorter pieces），
     分开播就是「一段段放」，听起来是断的；合并成一个文件后才是**一整句话**。
-    合并时响度也统一算（流式模式：先按原始增益合成，全合并后按整体峰值算一次增益）
-    ⇒ 段与段之间不会有音量跳变。
+    每批都过了 master_stream（-16 LUFS 母带）⇒ 段与段之间不会有音量跳变，合并后不再额外加增益。
 
     返回 (首声延迟, 音频总时长, 合并文件, 各批文件)。
     """
@@ -614,8 +630,8 @@ def speak_batches(engine, batches: list, voice: str, gain, outdir, turn: int, pl
     for i, b in enumerate(batches):
         out = outdir / ("turn_%03d_reply_p%d.wav" % (turn, i))
         if mode == "stream":
-            # 先按原始增益生成（不播）：增益留到合并后统一算
-            f, d = speak_stream(engine, b, voice, "1", out, False)
+            # 每批都已母带归一（不播），合并后无需再算增益
+            f, d = speak_stream(engine, b, voice, tone, out, False)
         else:
             el, d = speak_file(engine, b, voice, tone, best_of, out, False)
             f = el
@@ -628,18 +644,7 @@ def speak_batches(engine, batches: list, voice: str, gain, outdir, turn: int, pl
     if not pieces:
         return first or 0.0, 0.0, None, files
     merged = np.concatenate(pieces)
-    if mode == "stream":
-        if gain == "auto":
-            peak = float(np.max(np.abs(merged))) if merged.size else 0.0
-            g = float(np.clip(0.6 / peak, 1.0, 6.0)) if peak > 0.01 else 1.0
-        else:
-            g = float(gain)
-        merged = np.clip(merged * g, -1.0, 1.0)
-        off = 0
-        for p, out in zip(pieces, files):     # 各批文件也按同一个增益重写（保持一致）
-            n = len(p)
-            sf.write(str(out), merged[off:off + n], SAMPLE_RATE, subtype="PCM_24")
-            off += n
+    merged = np.clip(merged, -1.0, 1.0)
     merged_file = outdir / ("turn_%03d_reply.wav" % turn)
     sf.write(str(merged_file), merged, SAMPLE_RATE, subtype="PCM_24")
     if play and have("afplay"):
@@ -787,6 +792,26 @@ def main() -> int:
                                                         best_of=args.best_of, mode=args.mode)
         log("    ▶ replied: first sound %.2fs, audio %.2fs, %d batch(s) → merged %s"
             % (first, dur, len(files), merged_file.name if merged_file else "-"))
+        try:
+            import soundfile as _sf
+
+            _samples, _sr = _sf.read(str(merged_file), always_2d=False) if merged_file else (None, None)
+        except Exception:  # noqa: BLE001
+            _samples = None
+        turn_log.record(
+            mode="terminal-" + args.mode,
+            transcript=text,
+            reply=reply,
+            style=args.tone,
+            voice=args.voice,
+            role=args.role,
+            tts_batches=len(files),
+            truncated=cut_batch,
+            first_audio_ms=int(first * 1000),
+            total_ms=int((time.perf_counter() - t0) * 1000),
+            file=merged_file.name if merged_file else "",
+            audio=turn_log.audio_stats(_samples, SAMPLE_RATE) if _samples is not None else {},
+        )
 
         history.append((text, reply))
         if args.file:

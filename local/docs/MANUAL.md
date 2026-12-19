@@ -205,11 +205,19 @@ for chunk in engine.stream("Wait, hold on... you actually got the apartment?", "
 | `--voice` | `caramel-2-female`（默认） | 女声 |
 | | `caramel-2-male` | 男声 |
 
-### 2.2 六种语气
+### 2.2 语气
 
-| 参数 | 值 |
-|---|---|
-| `--tone` | `normal`（默认）、`thinking`、`happy`、`excited`、`serious`、`shout` |
+日常用三个就够，网页对话台的下拉里它们排在最前面：
+
+| 参数 | 值 | 说明 |
+|---|---|---|
+| `--tone` | `normal`（默认） | 平实说话，最自然 |
+| | `happy` | 轻快、有笑意 |
+| | `thinking` | 沉稳、边想边说 |
+
+上游还支持 `excited`（更活泼）、`serious`（低沉克制）、`shout`（喊话），下拉里仍可选。
+
+> **响度**：所有语气输出统一在 **-16 LUFS**（与上游一致），不会因为换了语气就忽大忽小。
 
 ### 2.3 停顿、犹豫、笑声
 
@@ -665,6 +673,7 @@ export DEEPSEEK_API_KEY="sk-...."     # 写进 shell 配置或任一 .env 文件
 | 麦克风没权限 | macOS 隐私设置 | 系统设置 → 隐私与安全性 → 麦克风 → 允许你的终端 |
 | 录到了但转写是空的 | 说话太轻或离麦太远 | 靠近一点说，或把 `--silence` 调小到 2.0；底噪偏高时加 `--asr-model base.en` |
 | 生成的音调不对 / 像机器人 | 句子太长 | 拆成 1–3 句 |
+| 声音忽大忽小 / 像悄悄话 | 合成路径没做响度母带 | 已修；自查 `python local/scripts/turn_log.py --tail 5`，看 `lufs` 是否都接近 -16 |
 | 数字念错 | 上游已知限制（约 10%） | 数字写成英文单词，人工复核 |
 | 中文出来是乱码 | 模型只支持英语 | 换别的模型 |
 | 下载卡住不动 | 单连接被限速 | 用 `local/scripts/fetch-weights.sh`（aria2c 16 并发） |
@@ -677,6 +686,12 @@ bash local/scripts/verify-weights.sh   # 权重完整性，退出码 0 才算好
 bash local/scripts/smoke-test.sh       # 三句合成 + 音频属性断言
 bash local/scripts/bootstrap.sh        # 全套重建（最慢但最彻底）
 ```
+
+**反馈问题时的日志**：对话台与终端循环每轮都会把当轮的来源、延迟、分批数、音频响度写进 `local/debug/`。
+```bash
+.venv/bin/python local/scripts/turn_log.py --tail 20   # 看最近 20 轮
+```
+里面是可直接复核的数字（`lufs` 约 -16 为正常），比「感觉声音小」更好定位。
 
 ---
 

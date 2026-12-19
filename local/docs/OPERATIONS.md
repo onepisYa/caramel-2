@@ -35,8 +35,24 @@ venv 与上游 `requirements.txt` 保持一致（7 个直接依赖）；其余�
 |---|---|
 | 采样率 / 声道 | 48000 Hz / 单声道 |
 | 位深 | **PCM_24**（上游 README 未说明，实测结论；断言按此写） |
+| 响度 | **-16 LUFS**（上游 `_master_audio` 的目标值） |
 | 音色 | `caramel-2-female`、`caramel-2-male` |
 | 语气 | `normal` `thinking` `happy` `excited` `serious` `shout` |
+
+### 1.3 响度：流式路径必须自己补母带
+
+上游 `generate()` 走 `_master_audio()`：72 Hz 高通 + 2.7 kHz 存在感提升 + Opus 往返 + 归一到 **-16 LUFS**。
+但 `engine.stream()` / `_patches()` **完全绕过母带** —— 实测同一句话：
+
+| 路径 | LUFS |
+|---|---|
+| `generate()`（有母带） | **-16.05** |
+| `stream()`（无母带） | **-30.60** |
+
+差 14.5 dB，听起来就是「悄悄话」。本项目的流式路径（网页对话台、终端循环）都经 `voice_loop.master_stream()`
+补上等价母带；**上游文件零改动**。
+
+凡是新增合成路径，都要确认它过了 `master_stream()` —— 漏了就会出现「同一段文字有时大有时小」。
 
 ---
 
@@ -97,6 +113,18 @@ bash local/scripts/bootstrap.sh        # 全套重建（最慢但最彻底）
 ```
 
 三个都退出码 0 才算环境健康。
+
+### 3.4 试用调试日志
+
+对话台与终端循环的每一轮都会往 `local/debug/turns-YYYY-MM-DD.jsonl` 追加一条记录：
+谁在答、首字多快、回复多长、合成几批、音频峰值/RMS/LUFS。
+
+```bash
+.venv/bin/python local/scripts/turn_log.py --tail 20   # 看最近 20 条
+```
+
+`local/debug/` 已被 `local/.gitignore` 排除，不会进版本库。关闭：`export CARAMEL_DEBUG=0`。
+反馈「声音小」「语气怪」这类主观问题时，先看日志 —— 里面是可直接复核的数字。
 
 ---
 
@@ -199,6 +227,7 @@ key / URL / 协议 / 重试全外包给 Pi。
 | `local/scripts/verify-weights.sh` | 脚本 | 权重完整性校验 | 无 |
 | `local/scripts/smoke-test.sh` | 脚本 | 合成冒烟测试 | 无 |
 | `local/scripts/asr.sh` | 脚本 | 单句语音转文字 | 无 |
+| `local/scripts/turn_log.py` | 脚本 | 试用调试日志（写 `local/debug/`，已 gitignore） | 无 |
 | `local/scripts/voice-loop.py` | 脚本 | 终端实时语音对话 | 无 |
 | `local/scripts/chat_web.py` | 脚本 | 网页对话台 | 无 |
 | `local/scripts/llm_client.py` | 脚本 | 多 provider × 多协议客户端 | 无 |

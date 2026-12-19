@@ -38,6 +38,7 @@ bash local/scripts/bootstrap.sh          # 一键重建环境
 .venv/bin/python local/scripts/voice-loop.py     # 终端实时语音对话
 .venv/bin/python local/scripts/llm_client.py --probe   # 看当前用的是哪个大模型（不泄露 key）
 node local/scripts/pi_ai_bridge.mjs --check              # 探测 Pi 的 pi-ai 是否可用
+.venv/bin/python local/scripts/turn_log.py --tail 20    # 试用调试日志（最近 20 轮）
 ```
 
 ## 换文本模型（对话台）
