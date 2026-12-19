@@ -101,6 +101,8 @@ CHAT_PANEL = """
       <option value="whole">整段（语气可选）</option>
     </select></label>
     <label>麦克风 <select id="cDev"><option value="">浏览器默认</option></select></label>
+    <label>语速 <input type="range" id="cRate" min="0.7" max="1.4" step="0.05" value="1" style="width:96px">
+      <span id="cRateVal">1.00×</span></label>
   </div>
   <div class="row">
     <button type="button" class="primary" id="cRec">● 录音</button>
@@ -128,6 +130,24 @@ CHAT_PANEL = """
   var mr = null, chunks = [], stream = null;
   var actx = null;
   var nextAt = 0;
+  var rate = 1.0;
+  var rateEl = document.getElementById("cRate");
+  var rateVal = document.getElementById("cRateVal");
+  var activeSources = [];
+  var activeAudios = [];
+
+  // 上游没有语速参数：模型的词速是固有的。语速只能在**播放层**调（音调不变），
+  // 而且可以拖到正在播放的声音上 —— 这就是「实时调整」能做到的最真的一层。
+  function setRate(v) {
+    rate = v;
+    if (rateVal) { rateVal.textContent = v.toFixed(2) + "×"; }
+    activeSources.forEach(function (s) { try { s.playbackRate.value = v; } catch (e) {} });
+    activeAudios.forEach(function (a) { try { a.playbackRate = v; } catch (e) {} });
+  }
+  if (rateEl) {
+    rateEl.addEventListener("input", function () { setRate(parseFloat(rateEl.value)); });
+    setRate(1.0);
+  }
 
   function ensureCtx() {
     if (!actx) {
@@ -167,6 +187,8 @@ CHAT_PANEL = """
     turn.btn.disabled = false;
     turn.btn.onclick = function () {
       var a = new Audio(url);
+      a.playbackRate = rate;
+      activeAudios.push(a);
       a.play().catch(function () {});
     };
   }
@@ -177,10 +199,15 @@ CHAT_PANEL = """
     buf.copyToChannel(f32, 0);
     var src = c.createBufferSource();
     src.buffer = buf;
+    src.playbackRate.value = rate;
     src.connect(c.destination);
     var t0 = Math.max(nextAt, c.currentTime + 0.03);
     src.start(t0);
     nextAt = t0 + buf.duration;
+    activeSources.push(src);
+    src.onended = function () {
+      activeSources = activeSources.filter(function (x) { return x !== src; });
+    };
   }
 
   function pushPcm(u8, sr, state) {

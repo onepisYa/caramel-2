@@ -315,6 +315,8 @@ aria2 分片乱序写入，文件呈稀疏状：
 
 **两侧音色**：对方默认 `caramel-2-female`，我方默认 `caramel-2-male`；我方台词由 `/api/speak` 单独合成，所以「你说的话」也能用指定嗓子回放。
 
+**语速（2026-12-19 09:4x）**：**上游没有任何 speed/rate 参数** —— `--schedule` 是 flow-matching 引导窗口，`--steps` 是生成快慢，都不是语速；模型词速约 206 WPM 是固有属性。页面加的「语速」滑块（0.70×–1.40×）作用在**播放层**：回放走 `Audio.playbackRate`，流式走 `AudioBufferSourceNode.playbackRate`，两者都可在播放中被实时改写（音调不变，等价 ffmpeg `atempo`）。
+
 **实测（2026-12-18 19:2x–19:3x）**：流式 TTFB **0.73 s**（含一次失败的 LLM 调用）/ 总 2.79 s / 音频 5.44 s；端到端（备用源应答）TTFB **2.60 s** / 总 4.48 s / 音频 4.80 s；`engine.stream()` 首声 **0.13 s**（冷 0.38 s），2.24 s 音频 0.82 s 生成完（比实时快）。
 
 ### 6.4 播放
