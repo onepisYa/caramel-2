@@ -260,8 +260,13 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
-MAX_REPLY_WORDS = _int_env("CARAMEL_MAX_REPLY_WORDS", 32)
+# 三个数字各管一件事：
+#   MAX_REPLY_WORDS  = **提示词里的目标**（让模型自己写短、写简单；不是事后砍）
+#   MAX_TTS_WORDS    = 每段合成上限（上游口径：1–3 句、越短越准）
+#   MAX_TTS_BATCHES  = 一轮最多合成几段（防跑飞的保险丝，正常回复用不到）
+MAX_REPLY_WORDS = _int_env("CARAMEL_MAX_REPLY_WORDS", 20)
 MAX_TTS_WORDS = _int_env("CARAMEL_MAX_TTS_WORDS", 28)
+MAX_TTS_BATCHES = _int_env("CARAMEL_MAX_TTS_BATCHES", 8)
 
 _MD_FENCE = re.compile(r"```.*?```", re.S)
 _MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
@@ -362,30 +367,18 @@ def split_for_tts(text: str, max_words: int = MAX_TTS_WORDS, max_sentences: int 
     return chunks
 
 
-def limit_reply(text: str, max_words: int = MAX_REPLY_WORDS) -> tuple:
-    """把回复压到词数上限内。返回 (文本, 是否被截断, 实际词数)。
+def plan_batches(text: str, max_words: int = MAX_TTS_WORDS,
+                  max_batches: int = MAX_TTS_BATCHES) -> tuple:
+    """把回复**分批**送去合成。返回 (批次列表, 是否撞到批数上限)。
 
-    截断只发生在**句子边界**；一句本身太长才按词边界裁（绝不切半词）。
+    关键：**不丢内容**。回复超长不是「砍掉」，而是**切成几段、每段都是短句**，
+    分别合成 —— 这才是上游说的 "split long text into shorter pieces"。
+    只有批数多到不像「一轮对话」了（默认 8 段 ≈ 200 词）才停，且会明确报出来。
     """
-    clean = strip_markup(text)
-    if not clean:
-        return "", False, 0
-    sents = split_sentences(clean)
-    kept, total = [], 0
-    for s in sents:
-        w = word_count(s)
-        if total + w > max_words:
-            if not kept:                 # 第一句就超了 → 按词边界裁一刀，别整轮没声音
-                head = " ".join(s.split()[:max_words])
-                kept.append(head)
-                total = word_count(head)
-            break
-        kept.append(s)
-        total += w
-    out = " ".join(kept).strip()
-    orig = word_count(clean)
-    now = word_count(out)
-    return out, now < orig, now
+    chunks = split_for_tts(text, max_words=max_words)
+    if len(chunks) <= max_batches:
+        return chunks, False
+    return chunks[:max_batches], True
 
 
 # ---------------------------------------------------------------- 应答脑（LLM）
@@ -461,23 +454,24 @@ def _llm_prompt(text: str, level: str, role: str, history: list) -> tuple:
     """构造 (system, messages)。"""
     role_prompt = {
         "tutor": ("You are an English speaking coach for a Chinese learner. "
-                  "Reply in natural spoken English, 1-2 short sentences. "
-                  "If the learner made a mistake, correct it briefly after your reply. "
-                  "Always end with a question to keep the conversation going."),
+                  "Reply in natural spoken English, in ONE short sentence. "
+                  "If the learner made a mistake, correct it briefly inside that same sentence. "
+                  "End with a question to keep the conversation going."),
         "partner": ("You are a friendly conversation partner. Reply in natural spoken English, "
-                    "1-2 short sentences, and always end with a question."),
+                    "in ONE short sentence, and always end with a question."),
         "interviewer": ("You are an English job interviewer. Ask one short question at a time "
-                        "and follow up. Reply in natural spoken English."),
+                        "and follow up, in ONE short sentence. Reply in natural spoken English."),
     }.get(role, "You are a friendly English conversation partner.")
 
     # 上游 README 的实测口径：长回复错词率 8.5%、naturalness 3.33；短回复 2.1% / 3.81，
-    # 且「Long replies cause 59% of all the mistakes」⇒ 长度必须**在提示词里就写死**：
-    # 事后截断救不回已经生成的音频质量，得让模型一开始就别写长。
+    # 且「Long replies cause 59% of all the mistakes」⇒ 治本办法是**在提示词里就要求写短**，
+    # 而且要**用简单词**（越用大词越容易念错、越拖沓）。事后截断反而会丢掉半句话。
     role_prompt = (
-        "%s HARD LIMIT: reply in at most %d words (aim for 12-22 words) and at most 2 sentences. "
-        "The speech model reads short lines far more accurately than long paragraphs, so a long "
-        "reply sounds broken. Plain spoken text only: no markdown, no bullet lists, no code, "
-        "no emoji, no links, no headings." % (role_prompt, MAX_REPLY_WORDS)
+        "%s ANSWER BRIEFLY: at most %d words in ONE short sentence, using plain everyday words "
+        "(no fancy or literary vocabulary, no long words when a short one works). "
+        "Say only the most important thing, then stop - no lists, no examples, no explanations, "
+        "no repetition, no markdown, no bullet points, no code, no emoji, no links, no headings."
+        % (role_prompt, MAX_REPLY_WORDS)
     )
 
     # 上游 README 的提示词点明了关键：笑声与换气是模型自己加的，没有标签 ——
@@ -647,6 +641,56 @@ def speak_stream(engine: CaramelEngine, text: str, voice: str, gain: str,
     return (first if first is not None else dur), dur
 
 
+def speak_batches(engine, batches: list, voice: str, gain, outdir, turn: int, play: bool,
+                   tone: str = "normal", best_of: int = 1, mode: str = "stream") -> tuple:
+    """分批合成 → **合并成一个连续音轨**再播。
+
+    为什么要合并：每批是模型**独立**的一次生成（上游口径：split long text into shorter pieces），
+    分开播就是「一段段放」，听起来是断的；合并成一个文件后才是**一整句话**。
+    合并时响度也统一算（流式模式：先按原始增益合成，全合并后按整体峰值算一次增益）
+    ⇒ 段与段之间不会有音量跳变。
+
+    返回 (首声延迟, 音频总时长, 合并文件, 各批文件)。
+    """
+    import soundfile as sf
+
+    files, first, dur_total, pieces = [], None, 0.0, []
+    for i, b in enumerate(batches):
+        out = outdir / ("turn_%03d_reply_p%d.wav" % (turn, i))
+        if mode == "stream":
+            # 先按原始增益生成（不播）：增益留到合并后统一算
+            f, d = speak_stream(engine, b, voice, "1", out, False)
+        else:
+            el, d = speak_file(engine, b, voice, tone, best_of, out, False)
+            f = el
+        if first is None:
+            first = f
+        dur_total += d
+        files.append(out)
+        data, _sr = sf.read(str(out))
+        pieces.append(data)
+    if not pieces:
+        return first or 0.0, 0.0, None, files
+    merged = np.concatenate(pieces)
+    if mode == "stream":
+        if gain == "auto":
+            peak = float(np.max(np.abs(merged))) if merged.size else 0.0
+            g = float(np.clip(0.6 / peak, 1.0, 6.0)) if peak > 0.01 else 1.0
+        else:
+            g = float(gain)
+        merged = np.clip(merged * g, -1.0, 1.0)
+        off = 0
+        for p, out in zip(pieces, files):     # 各批文件也按同一个增益重写（保持一致）
+            n = len(p)
+            sf.write(str(out), merged[off:off + n], SAMPLE_RATE, subtype="PCM_24")
+            off += n
+    merged_file = outdir / ("turn_%03d_reply.wav" % turn)
+    sf.write(str(merged_file), merged, SAMPLE_RATE, subtype="PCM_24")
+    if play and have("afplay"):
+        subprocess.run(["afplay", str(merged_file)], check=False)
+    return first, dur_total, merged_file, files
+
+
 def speak_file(engine: CaramelEngine, text: str, voice: str, tone: str,
                best_of: int, out_wav: Path, play: bool) -> tuple:
     """完整生成（带响度母带 + 语气 + 多稿择优）再播。"""
@@ -771,9 +815,6 @@ def main() -> int:
         t0 = time.perf_counter()
         if brain_kind == "llm":
             reply = llm_reply(text, args.level, args.role, history)
-            reply, cut_reply, n_words = limit_reply(reply)
-            if cut_reply:
-                log("    (reply cut to %d words)" % n_words)
         elif brain_kind == "script":
             reply = script_reply(text, script_lines, state)
         else:
@@ -781,14 +822,15 @@ def main() -> int:
         t_brain = time.perf_counter() - t0
         log("    bot: %s   (brain %.1fs)" % (reply, t_brain))
 
-        out_wav = outdir / ("turn_%03d_reply.wav" % turn)
-        if args.mode == "stream":
-            first, dur = speak_stream(engine, reply, args.voice, args.gain, out_wav, not args.no_play)
-            log("    ▶ replied: first sound %.2fs, audio %.2fs, file %s" % (first, dur, out_wav.name))
-        else:
-            elapsed, dur = speak_file(engine, reply, args.voice, args.tone,
-                                      args.best_of, out_wav, not args.no_play)
-            log("    ▶ replied: generated in %.2fs, audio %.2fs, file %s" % (elapsed, dur, out_wav.name))
+        # 分批合成：回复超长不砍，**切成几段短句**分别合成（上游：split long text into shorter pieces）
+        batches, cut_batch = plan_batches(reply)
+        if cut_batch:
+            log("    (reply very long: only the first %d batches are spoken)" % len(batches))
+        first, dur, merged_file, files = speak_batches(engine, batches, args.voice, args.gain,
+                                                        outdir, turn, not args.no_play, tone=args.tone,
+                                                        best_of=args.best_of, mode=args.mode)
+        log("    ▶ replied: first sound %.2fs, audio %.2fs, %d batch(s) → merged %s"
+            % (first, dur, len(files), merged_file.name if merged_file else "-"))
 
         history.append((text, reply))
         if args.file:

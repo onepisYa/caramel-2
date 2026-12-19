@@ -462,7 +462,7 @@ EOF
 | 麦克风没权限 | macOS 隐私设置 | 系统设置 → 隐私与安全性 → 麦克声 → 允许你的终端 |
 | 录到了但转写是空的 | 说话太轻或离麦太远（安静房间底噪约 -49 dBFS） | 靠近一点说，或把 `--silence` 调小到 2.0；底噪高于 -45 dB 时加 `--asr-model base.en` |
 
-### 3.5.1 回复长度闸门（为什么对话台的回复总是很短）
+### 3.5.1 回复长度：提示词治本 + 分批保质量 + 合成成一整句
 
 上游 README 写得很清楚（作者的实测，我们照抄执行）：
 
@@ -475,21 +475,38 @@ EOF
 | 作者原话 | "Long replies. They cause **59% of all the mistakes** … split long text into shorter pieces." |
 | 作者原话 | "Make each line its own file, **one to three sentences long**, since long text causes more mistakes." |
 
-所以我们做了**三道闸**（都在 `local/scripts/voice-loop.py` 与 `local/scripts/chat_web.py` 里，不改上游任何文件）：
+所以我们这么干（都在 `local/scripts/voice-loop.py` 与 `local/scripts/chat_web.py` 里，不改上游任何文件）：
 
-1. **提示词里写死上限**：system prompt 里明确 "at most 32 words, at most 2 sentences, plain text only"。
-   让模型一开始就别写长，比事后截断有效得多。
-2. **回复后校验并截断**：超上限就在**句子边界**截断（绝不切半词），状态栏会显示 `28 词 / 上限 32（已截断）`。
-3. **合成按 1–3 句切块**：每块 ≤ 28 词再送进模型 —— 这才是上游说的 "split long text into shorter pieces"。
+**① 治本：提示词里就要求写短、用简单词**
+system prompt 明写「**at most 20 words, ONE short sentence, using plain everyday words**（别用大词、别列清单、别解释、别 markdown、别 emoji）」。
+让模型一开始就不写长，比事后砍掉半句话有效得多。
+
+**② 保质量：超长就分批合成，不丢内容**
+每批 **1–3 句、≤ 28 词**（上游那句 "split long text into shorter pieces"），
+一批一批送进模型 —— 每批都是短句 ⇒ 合成质量不塌。
+
+**②' 同一口气的几句合成成一批**（听感的关键）：拿到第一句后最多等 **250 ms** ——
+实测本机 LLM 的句子到达间隔：常见的只有 **0–0.1 s**（能并进一批），真有停顿的会隔 **1 s 以上**
+（那就该分开，停顿本身要听得见）。于是「Hi! I'm doing well, thanks. How are you today?」这种
+三句会合成**一次** ⇒ 听起来是**一整句**，而不是三段拼接（代价：首声比逐句合成晚约 0.3–0.5 s）。
+
+**③ 听起来像一整句：分批之后合并成一个连续音轨**
+每批是模型**独立**的一次生成，分开播就是「一段段放」。所以我们把各批的 PCM **首尾相接合成一个音轨**再播/再存：
+
+- 网页对话台：实时播放本来就是同一条时间轴上无缝排的（实测：流式推送的采样点与合并后的回放文件**差 0**）；
+- 终端语音循环：各批先落盘 → 合并成 `turn_XXX_reply.wav` → 播这一条；**增益统一算一次**（按合并后的整体峰值），段与段之间不会有音量跳变。
+
+**④ 保险丝**：一轮最多合成 8 批（≈200 词）。真超了才停，并会在界面上写明「已到段数上限」。
 
 顺带把 **markdown / emoji 洗掉**再念：模型爱回粗体、列表、代码块、😄，直接念出来会听到 "asterisk" 或乱码，听感立刻变差。
 
 | 想改 | 改哪儿 |
 |---|---|
-| 回复上限（词） | 环境变量 `CARAMEL_MAX_REPLY_WORDS`（默认 32） |
-| 合成块大小（词） | 环境变量 `CARAMEL_MAX_TTS_WORDS`（默认 28） |
+| 提示词目标长度（词） | 环境变量 `CARAMEL_MAX_REPLY_WORDS`（默认 20） |
+| 每批合成上限（词） | 环境变量 `CARAMEL_MAX_TTS_WORDS`（默认 28） |
+| 一轮最多几批 | 环境变量 `CARAMEL_MAX_TTS_BATCHES`（默认 8） |
 
-> **为什么预算满了要"停掉 LLM 生成"**：不然模型还在写长文，你只能干等（实测：同样问句，截断后整轮 5.3 s vs 不截断 56.7 s）。
+> **实测**：普通闲聊 8–12 词 / 1–2 批（≈一整句话的长度）；刻意诱导长文时 83–94 词 / 8 批 / 36 s 音频，界面会标「已到段数上限」。
 
 ### 3.6 换个大模型 / 分享给别人（provider 配置）
 

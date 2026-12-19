@@ -5,6 +5,7 @@
 > 版本保存：**自 2026-12-18 19:0x 起由 git 历史承担**（分支 `onepisya-dev-fork`），不再保留 `.bak` 旁挂文件 —— 备份文件是「拉屎」，版本该由版本库管
 > 上游 README 仍是权威功能文档（README.md，英文）；本文件只管**本地怎么跑、怎么维护**。
 > 修订记录：v2.1（16:2x 补 ASR 复核结果 + whisper 模型并发拉取记录 + bootstrap 端到端复跑 + 事故 G/H）→ v2 附录
+> 修订记录：v3.4（19:5x **长度策略改成「提示词治本 + 分批保质量 + 合成成一整句」**（主公口径：别截断，超长就分批生成多个音频，播的时候合成一条）：提示词改成「≤20 词、一句话、用日常简单词」；超长回复**不砍**，切成 1–3 句/≤28 词一批分别合成；各批 PCM **首尾相接合成一个连续音轨**再播（网页流式已实测采样点差 0；终端则先落盘再合并 + 统一增益，段间无音量跳变）；保险丝 = 一轮最多 8 批；规则 23）
 > 修订记录：v3.3（19:5x **回复长度闸门**（照上游 README 的最佳实践切文本）：提示词里写死「≤32 词 / ≤2 句 / 纯文本」+ 回复后按句边界校验截断 + 合成按 1–3 句切块（≤28 词）+ 合成前洗掉 markdown/emoji；预算满了**停掉 LLM 生成**（同问句整轮 56.7 s → 5.3 s）；本地 WER 回环实测：整段 2.8% → 切块 2.1% → 限长 1.2%；**事故 S**（洗完变空串仍送合成）/ **事故 T**（pi-ai 的 assistant 消息 content 必须是块数组，多轮对话必炸）；规则 22）
 > 修订记录：v3.2（19:5x **页面上加「文本模型」下拉**（模型选择器）：`GET /api/models` 返回合并后的模型清单（每个模型单独标引擎：Pi引擎 / 原生）；前端按 provider 分组、标 ★ = 当前默认、localStorage 记住选择；请求带 `model_pick=provider|model`，**只覆盖 provider + model**（base_url/key/协议仍按该 provider 自己的配置走 ⇒ 这边可以用另一套，Pi 那套不受影响）；默认模型改 `MiniMax-M3`（在 Pi 目录里 ⇒ 默认走 pi-ai 引擎、零环境变量）；**事故 R**（对话台 JS 因 Python 非 raw 字符串整体哑掉，curl 测不出来）；规则 20 / 21）
 > 修订记录：v3.1（19:5x **文本引擎外包给 Pi**：新增 `local/scripts/pi_ai_bridge.mjs`（Node 侧车，直接 import **Pi 自带的 pi-ai**；key/URL/协议/重试全归 Pi 管）；判定自动：provider 来自 Pi 注册表且模型在 Pi 目录里 → 走 pi-ai，否则走原生适配器（零依赖兜底）；node 启动+导入 pi-ai 实测仅 37–61 ms；规则 19）
@@ -428,7 +429,7 @@ aria2 分片乱序写入，文件呈稀疏状：
 | brew install aria2（aria2 1.37.0） | 已装 | brew uninstall aria2（仅当确认不再用并发下载） |
 | mihomo 代理配置 | **未改动** | — |
 | uv 缓存中的 whisper / torch（ASR 复核用，uvx 临时环境） | 已缓存于 ~/.cache | uv cache clean（可选） |
-| `~/.hermes/scripts/verifiers/oneoff-2026-12-19/`（验收探针 7 个：sse-model-pick-probe.py / sse-turn-probe.py / browser-turn-probe.mjs / browser-reset-probe.mjs / cdp-eval.mjs / wer-check.py / wer-check2.py） | 已落盘 | 模型选择器 + 长度闸门退役时整目录删（README 里已写删除条件） |
+| `~/.hermes/scripts/verifiers/oneoff-2026-12-19/`（验收探针 10 个：sse-model-pick-probe.py / sse-turn-probe.py / sse-turn-probe2.py / sse-audio-continuity.py / browser-turn-probe.mjs / browser-reset-probe.mjs / cdp-eval.mjs / wer-check.py / wer-check2.py / merge-check.py） | 已落盘 | 模型选择器 + 长度策略退役时整目录删（README 里已写删除条件） |
 | `~/.hermes/logs/caramel-7860.log` + `.pid`（7860 服务日志与 PID） | 运行中 | 随服务停；服务不占端口时可直接删 |
 | 无头 Chrome 验收实例（`--remote-debugging-port=9333` + 独立 user-data-dir） | 用完即停 | 杀进程 + 删 `~/.hermes/logs/chrome-cdp-9333` |
 
@@ -508,6 +509,15 @@ uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下�
     ③ **合成按 1–3 句切块**（upstream 原话："one to three sentences long"、"split long text into shorter pieces"）。
     另外两条配套：**预算满了就停掉 LLM 生成**（否则干等，56.7 s → 5.3 s）；**合成前洗掉 markdown/emoji**（否则会念出 "asterisk"）。
     上限用环境变量可调（`CARAMEL_MAX_REPLY_WORDS` / `CARAMEL_MAX_TTS_WORDS`）。
+23. **别用截断治长度，要用「提示词 + 分批 + 合成」三件套**（主公口径，2026-12-19）：
+    · **提示词治本**：要求「≤N 词、一句话、**用日常简单词**」—— 越用大词越难念、越拖沓；事后砍掉半句话只会更糟。
+    · **分批保质量**：超长**不丢内容**，切成 1–3 句 / ≤N 词一批分别合成（上游："split long text into shorter pieces"）。
+    · **合成成一整句**：各批是模型**独立**的一次生成，分开播就是「一段段放」⇒ 必须把各批 PCM **首尾相接合成一个音轨**再播；
+      网页侧实时播放本来就是同一条时间轴（实测流式采样点 = 合并文件采样点，差 0），终端侧要显式合并并**统一算一次增益**（否则段间音量跳变）。
+    · **同一口气的几句要合成成一批**：逐句合成 = 多次起音 = 听着是拼的。做法是拿到第一句后等一个**合并窗口**
+      （本机实测取 250 ms：常见句子到达间隔 0–0.1 s，真停顿会隔 1 s 以上），
+      能并进同一批（≤3 句 / ≤28 词）就并，回复一结束立刻冲刷。代价：多句回复的首声晚约 0.3–0.5 s。
+    · **保险丝**：批数要有上限（默认 8 批），超了才停，并明确告诉用户「已到段数上限」。
 14. **优先扩展 upstream，不平行重造**：评估「上游是不是已经能做这事」要读到**端点级**（列它的路由与前端调用），不能只跑个冒烟测试就下结论。缺的那一段用**继承 + 注入**的方式补（如 `local/scripts/chat_web.py` 继承 `web.py` 的 Handler），这样上游的 UI、播放列表、主题与后续修复红利都能直接接上。
 
 ---
