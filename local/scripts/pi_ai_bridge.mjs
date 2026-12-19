@@ -1,24 +1,22 @@
 #!/usr/bin/env node
-// Caramel-2 的文本模型引擎侧车：**直接用 Pi 自带的 pi-ai**（@earendil-works/pi-ai）。
-//
-// 为什么要它：key 从哪来、URL 是什么、协议怎么讲、失败怎么重试 —— 全部外包给 Pi，
-// 我们不重写一遍。Python 侧只负责「问一句话」，所以本侧车只做三件事：
-//   1. 找到 pi-ai（优先用 Pi 自己安装目录里那份 ⇒ 零安装）
-//   2. 按 Pi 的 models.json 建 provider（key 支持字面量 / "!命令" / "${ENV}" / auth.json）
-//   3. 把 pi-ai 的流式事件转成 NDJSON：{"text":"..."} 逐行吐，最后 {"done":{...}}
+// 文本模型引擎侧车：直接用 Pi 自带的 pi-ai（@earendil-works/pi-ai），零安装。
+// key / URL / 协议 / 重试全部外包给 Pi；本文件只负责找 pi-ai、按 models.json 建 provider、
+// 把流式事件转成 NDJSON（{"text":...} 逐行，最后 {"done":...}）。
 //
 // 用法：
 //   node pi_ai_bridge.mjs --check            # 探测 pi-ai 可用性（输出 JSON）
 //   echo '{"provider":"x","model":"y","system":"...","messages":[...]}' | node pi_ai_bridge.mjs
 
 import { readFileSync, existsSync } from "node:fs";
-import { homedir, platform } from "node:os";
+import { execSync } from "node:child_process";
+import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HOME = homedir();
-const PI_DIR = join(HOME, ".pi", "agent");
+const PI_DIR = process.env.CARAMEL_PI_DIR
+  ? join(process.env.CARAMEL_PI_DIR)
+  : join(homedir(), ".pi", "agent");
 
 function piAiCandidates() {
   const out = [];
@@ -27,8 +25,9 @@ function piAiCandidates() {
     out.push(join(PI_DIR, "install", "releases", ver, "node_modules", "@earendil-works", "pi-ai", "dist"));
   } catch {}
   out.push(join(HERE, "node_modules", "@earendil-works", "pi-ai", "dist"));
-  out.push("/opt/homebrew/lib/node_modules/@earendil-works/pi-ai/dist");
-  out.push("/usr/local/lib/node_modules/@earendil-works/pi-ai/dist");
+  for (const root of ["/opt/homebrew/lib/node_modules", "/usr/local/lib/node_modules"]) {
+    out.push(join(root, "@earendil-works", "pi-ai", "dist"));
+  }
   return out;
 }
 
@@ -70,11 +69,12 @@ function readJson(path, fallback) {
 function resolveKey(entry, authStore) {
   const raw = (entry.apiKey || entry.api_key || "").trim();
   if (raw) {
-    if (raw.startsWith("!")) {                       // Pi 的 "!命令" 取 token
+    if (raw.startsWith("!")) {
       try {
         const out = execSync(raw.slice(1), { encoding: "utf8" }).trim().split("\n")[0].trim();
         if (out) { return out; }
       } catch {}
+      return "";   // 命令失败不能把 "!cmd" 字面量当 key 发出去
     }
     const m = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(raw);
     if (m) { return (process.env[m[1]] || "").trim(); }
@@ -84,9 +84,7 @@ function resolveKey(entry, authStore) {
   return a && a.key ? String(a.key).trim() : "";
 }
 
-import { execSync } from "node:child_process";
-
-const FALLBACK_KEYS = {};
+const fallbackKeys = {};
 
 function buildModels(pi, override) {
   const modelsFile = readJson(join(PI_DIR, "models.json"), {});
@@ -102,8 +100,7 @@ function buildModels(pi, override) {
     const impl = API_IMPLS[apiName];
     if (!impl) { continue; }
     let key = resolveKey(entry, authStore);
-    FALLBACK_KEYS[pid] = key;
-    // 我们这边的覆盖优先（Pi 管它自己的，这边可以用另一套）
+    fallbackKeys[pid] = key;
     if (override && override.provider === pid) {
       if (override.baseUrl) { entry.baseUrl = override.baseUrl; }
       if (override.apiKey) { key = override.apiKey; }
@@ -170,11 +167,7 @@ async function main() {
     throw new Error("Pi 里没有这个模型：" + req.provider + "/" + req.model +
       (avail.length ? "（可用：" + avail.slice(0, 12).join(", ") + "）" : "（该 provider 无模型）"));
   }
-  // pi-ai 的 Message 契约（types.d.ts）：
-  //   UserMessage.content      = string | (TextContent | ImageContent)[]
-  //   AssistantMessage.content = (TextContent | ThinkingContent | ToolCall)[]   ← 必须是数组
-  // 我们历史里的 assistant 消息是纯字符串 → pi-ai 的 transformMessages 里
-  // assistantMsg.content.flatMap(...) 直接抛 TypeError（**多轮对话必炸**）。
+  // pi-ai 契约：assistant 消息的 content 必须是块数组，纯字符串会让 transformMessages 抛 TypeError。
   const toContent = (m) => {
     const c = m.content;
     if (typeof c === "string") { return c; }
@@ -189,19 +182,17 @@ async function main() {
     messages: (req.messages || []).map((m) => {
       const role = m.role || "user";
       const content = toContent(m);
-      // assistant 的 content 必须是块数组；user/system 用字符串即可
       return { role: role, content: role === "assistant" ? [{ type: "text", text: content }] : content };
     }),
   };
   const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
   const provider = models.getProvider(req.provider);
-  // key 优先走 pi-ai 自己的认证解析（外包给 Pi）；失败再退回我们自己从 models.json 解析的
   let apiKey;
   try {
     const auth = await models.getAuth(model);
     apiKey = auth && auth.auth ? auth.auth.apiKey : undefined;
   } catch (e) { apiKey = undefined; }
-  if (!apiKey) { apiKey = FALLBACK_KEYS[req.provider] || ""; }
+  if (!apiKey) { apiKey = fallbackKeys[req.provider] || ""; }
   const events = provider.stream(model, context, Object.assign({ apiKey: apiKey }, req.options || {}));
   for await (const ev of events) {
     if (ev.type === "text_delta") { out({ text: ev.delta }); }

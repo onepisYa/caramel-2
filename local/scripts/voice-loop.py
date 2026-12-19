@@ -41,11 +41,10 @@ from caramel import SAMPLE_RATE, VOICES, CaramelEngine  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import llm_client  # noqa: E402  多 provider × 多协议客户端
 
-WHISPER_IDX = "https://mirrors.aliyun.com/pypi/simple/"
+WHISPER_IDX = os.environ.get("PIP_INDEX") or "https://pypi.org/simple"
 ASR_ENV = dict(os.environ)
 
 
-# ---------------------------------------------------------------- 工具
 def log(msg: str) -> None:
     print(msg, flush=True)
 
@@ -107,7 +106,7 @@ def probe_level(device: int, seconds: float = 1.5) -> float:
 
 
 def pick_device() -> int:
-    """自动挑峰值最高的麦克风（macOS 会同时暴露 iPhone Continuity 等常死设备）。"""
+    """自动挑峰值最高的麦克风（macOS 常同时暴露已失效的连续互通设备）。"""
     devs = audio_devices()
     if not devs:
         return 0
@@ -121,12 +120,10 @@ def pick_device() -> int:
     return best
 
 
-# ---------------------------------------------------------------- 录音
 def record_mic(device: int, max_sec: float, out_path: Path, rate: int = 16000) -> float:
     """录一段并去掉首尾静音，返回时长（秒）。"""
     cmd = [
-        # 注意：-t 必须放在 -i 之前（输入侧）。放在输出侧时，若 silenceremove
-        # 把声音全滤掉，输出永远达不到时长上限，ffmpeg 就会一直读实时麦克风 -> 永久挂起。
+        # -t 必须在 -i 之前：放输出侧时声音被滤空会永远达不到时长上限，ffmpeg 挂死。
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
         "-f", "avfoundation", "-t", str(max_sec), "-i", ":%d" % device,
         "-ac", "1", "-ar", str(rate),
@@ -135,7 +132,7 @@ def record_mic(device: int, max_sec: float, out_path: Path, rate: int = 16000) -
         str(out_path),
     ]
     try:
-        # stdin 必须断开：ffmpeg 默认会读 stdin 的键盘命令，会把管道内容吃掉
+        # stdin 必须断开，否则 ffmpeg 会把管道内容当键盘命令吃掉
         subprocess.run(cmd, check=True, timeout=max_sec + 15, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise RuntimeError("麦克风采集超时：设备 %d 可能被占用或没有信号" % device)
@@ -192,11 +189,10 @@ def record_auto(device: int, max_sec: float, out_path: Path, rate: int = 16000,
         return 0.0
 
 
-# ---------------------------------------------------------------- ASR
 def transcribe(wav_path: Path, model: str = "tiny.en", lang: str = "en") -> str:
     outdir = tempfile.mkdtemp(prefix="caramel_asr_")
     cmd = [
-        "uvx", "--index-url", WHISPER_IDX, "--from", "openai-whisper",
+        "uvx", "--default-index", WHISPER_IDX, "--from", "openai-whisper",
         "whisper", str(wav_path),
         "--model", model, "--language", lang,
         "--output_dir", outdir, "--output_format", "txt", "--verbose", "False",
@@ -208,7 +204,6 @@ def transcribe(wav_path: Path, model: str = "tiny.en", lang: str = "en") -> str:
     return text
 
 
-# ---------------------------------------------------------------- 应答脑
 LEVELS = {
     "beginner": "A1-A2. Use very short sentences and simple words.",
     "intermediate": "B1-B2. Use everyday vocabulary and natural contractions.",
@@ -217,22 +212,12 @@ LEVELS = {
 
 
 def _load_env_file() -> None:
-    """把 ~/.hermes/.env 里缺失的键补进进程环境（只补没有的，不覆盖已有值）。"""
-    env_path = Path(os.path.expanduser("~/.hermes/.env"))
-    if not env_path.exists():
-        return
-    try:
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, _, v = line.partition("=")
-            k = k.strip()
-            v = v.strip().strip('"').strip("'")
-            if k and v and not os.environ.get(k):
-                os.environ[k] = v
-    except Exception:  # noqa: BLE001
-        pass
+    """把外部 .env 里缺失的键补进进程环境（只补没有的，不覆盖已有值）。
+
+    实际路径与读取规则都交给 llm_client 统一处理（可用 CARAMEL_LLM_ENV 指定 .env 路径）；
+    没有配置源就什么都不做 —— 不装对应工具也能跑。
+    """
+    llm_client.load_env_files()
 
 
 PAUSE_TAG_RE = re.compile(r"<p:\d+>")
@@ -242,16 +227,7 @@ def strip_pause_tags(text: str) -> str:
     """把 <p:500> 这类停顿标签从**字幕文本**里去掉（合成时保留，字幕上不显示）。"""
     return re.sub(r"\s{2,}", " ", PAUSE_TAG_RE.sub("", text)).strip()
 
-# ---------------------------------------------------------------- 长度闸门
-#
-# 上游 README 的实测口径（作者原话 + 数据，本项目引用不改上游文件）：
-#   · "Make each line its own file, one to three sentences long, since long text causes more mistakes."
-#   · 错词率 / 自然度：long replies 8.5% / 3.33，short exchanges 2.1% / 3.81，scripted calls 1.5% / 4.08
-#   · "Long replies. They cause 59% of all the mistakes ... split long text into shorter pieces."
-#   · 长度 → 音频时长：5 词≈2 s，14 词≈3.5 s，32 词≈9 s
-# ⇒ 两条处方：**回复要短**（提示词写死上限 + 回复后校验）+ **合成按 1–3 句切块**。
-# 数字都能用环境变量调（CARAMEL_MAX_REPLY_WORDS / CARAMEL_MAX_TTS_WORDS）。
-
+# 长度闸门：依据见 local/docs/OPERATIONS.md（上游 README 的错词率与自然度实测）。
 def _int_env(name: str, default: int) -> int:
     try:
         v = int((os.environ.get(name) or "").strip())
@@ -260,10 +236,8 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
-# 三个数字各管一件事：
-#   MAX_REPLY_WORDS  = **提示词里的目标**（让模型自己写短、写简单；不是事后砍）
-#   MAX_TTS_WORDS    = 每段合成上限（上游口径：1–3 句、越短越准）
-#   MAX_TTS_BATCHES  = 一轮最多合成几段（防跑飞的保险丝，正常回复用不到）
+# 三个数字各管一件事：MAX_REPLY_WORDS 是提示词目标（不是截断线）、
+# MAX_TTS_WORDS 是单批合成上限、MAX_TTS_BATCHES 是一轮批数保险丝。
 MAX_REPLY_WORDS = _int_env("CARAMEL_MAX_REPLY_WORDS", 20)
 MAX_TTS_WORDS = _int_env("CARAMEL_MAX_TTS_WORDS", 28)
 MAX_TTS_BATCHES = _int_env("CARAMEL_MAX_TTS_BATCHES", 8)
@@ -381,23 +355,9 @@ def plan_batches(text: str, max_words: int = MAX_TTS_WORDS,
     return chunks[:max_batches], True
 
 
-# ---------------------------------------------------------------- 应答脑（LLM）
-#
-# 大模型源从哪来（优先级从高到低）：
-#   1) local/config/llm.json          ← 项目内可编辑；别人 clone 下来改这个文件就能用自己的 key
-#   2) ~/.hermes/config.yaml          ← 复用主公既有的 providers.* / model.* / fallback_providers
-#   3) 惯用环境变量（ANTHROPIC_API_KEY / OPENAI_API_KEY / …）
-#   4) 内置预设（minimax-cn）
-#
-# 协议由 api_mode 决定：
-#   anthropic_messages  Anthropic 风格（x-api-key + /v1/messages）
-#   chat_completions    OpenAI 风格（Bearer + /chat/completions）—— 兼容 OpenAI / DeepSeek /
-#                       通义 / Kimi / SiliconFlow / OpenRouter / Ollama / LM Studio / vLLM /
-#                       OneAPI / LiteLLM 代理等一大票服务
-#   可选：export CARAMEL_LLM_THINKING=off  （关掉思考；不认这个参数的模型会 400 并自动去掉重试）
-#
-# 密钥**永远只从环境变量取**：代码与 git 里没有任何密钥字面量。
-# 实现见 local/scripts/llm_client.py。
+# 应答脑：大模型源与协议见 local/scripts/llm_client.py。
+# 密钥只从环境变量取；代码与 git 里没有任何密钥字面量。
+# export CARAMEL_LLM_THINKING=off 可关掉思考（不认该参数的模型会 400 并自动重试不带参数）。
 ENV_THINKING = "CARAMEL_LLM_THINKING"
 LLM_TIMEOUT = 90
 LLM_OVERRIDE: dict = {}     # 命令行覆盖（--llm-provider / --llm-model / …）
@@ -440,7 +400,7 @@ def _llm_candidates(override: dict | None = None) -> list:
     """列出可用的 LLM 源（主源优先，其余按配置顺序兜底）。
 
     解析规则见 local/scripts/llm_client.py 的 resolve()：
-    项目内 local/config/llm.json → ~/.hermes/config.yaml → 惯用环境变量 → 内置预设。
+    外部注册表 → Pi 注册表 → 项目内 local/config/llm.json → 命令行覆盖 → 环境变量 → 内置预设。
     """
     _load_env_file()
     provs = llm_client.resolve({**LLM_OVERRIDE, **(override or {})})
@@ -463,9 +423,6 @@ def _llm_prompt(text: str, level: str, role: str, history: list) -> tuple:
                         "and follow up, in ONE short sentence. Reply in natural spoken English."),
     }.get(role, "You are a friendly English conversation partner.")
 
-    # 上游 README 的实测口径：长回复错词率 8.5%、naturalness 3.33；短回复 2.1% / 3.81，
-    # 且「Long replies cause 59% of all the mistakes」⇒ 治本办法是**在提示词里就要求写短**，
-    # 而且要**用简单词**（越用大词越容易念错、越拖沓）。事后截断反而会丢掉半句话。
     role_prompt = (
         "%s ANSWER BRIEFLY: at most %d words in ONE short sentence, using plain everyday words "
         "(no fancy or literary vocabulary, no long words when a short one works). "
@@ -474,8 +431,7 @@ def _llm_prompt(text: str, level: str, role: str, history: list) -> tuple:
         % (role_prompt, MAX_REPLY_WORDS)
     )
 
-    # 上游 README 的提示词点明了关键：笑声与换气是模型自己加的，没有标签 ——
-    # 触发条件是**文本本身要像人说话**（犹豫、口语、停顿），干净书面句不会带出来。
+    # 笑声与换气没有标签可写，唯一的触发条件是文本本身像人说话 —— 这些口水词别当脏 prompt 删掉。
     style_prompt = (
         " Sound like a person on a phone call, not a textbook: use the occasional "
         "\"um,\" or \"I...\", let a thought trail off, and insert <p:500> where a "
@@ -520,7 +476,7 @@ def llm_reply_stream(text: str, level: str, role: str, history: list, override: 
                 if kind == "text":
                     if val:
                         if not told:
-                            # 第一个字出来 = 这个源真的在答 ⇒ 告诉前端「是谁在答」
+                            # 首个非空 token 才算数：前面的源可能静默切到 fallback
                             told = True
                             yield ("meta", {"provider": cand["name"], "model": cand["model"],
                                             "engine": cand.get("backend") or "native"})

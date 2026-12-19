@@ -1,29 +1,16 @@
 #!/usr/bin/env python3
-"""Caramel-2 的 LLM 应答脑客户端：**多 provider × 多协议 × 多配置源**。
+"""Caramel-2 的 LLM 应答脑客户端：多 provider × 多协议 × 多配置源。
 
-为什么这么设计（逆向质疑后的结论）：
-  · **协议适配层必须覆盖两种以上线**。只支持 Anthropic 风格 = 假可配置：
-    OpenAI / DeepSeek / 通义 / Kimi / SiliconFlow / OpenRouter / Ollama /
-    LM Studio / vLLM / OneAPI / LiteLLM 代理全都接不上。本模块认三种：
-      anthropic_messages   POST {base}/v1/messages      （MiniMax / Anthropic / TeleAI）
-      chat_completions     POST {base}/chat/completions （OpenAI 系 / Ollama / LiteLLM 代理）
-      openai_responses     POST {base}/responses        （OpenAI Responses 协议）
-  · **配置源要能复用现成的**。本机已经有三份现成注册表，全部直接读、零依赖、零迁移：
-      1. local/config/llm.json   —— 项目内可编辑（别人 clone 下来改这个）
-      2. ~/.pi/agent/models.json  —— **Pi Coding Agent 的 provider 注册表**
-         （Pi 的 LLM 层是 npm 包 @earendil-works/pi-ai；schema 见 Pi 文档）
-      3. ~/.hermes/config.yaml    —— Hermes 的 model.* / providers.* / fallback_providers
-    优先级：命令行覆盖 > 项目配置 > Pi > Hermes > 惯用环境变量 > 内置预设。
-  · **key 永远不落进我们的仓库**。项目配置里只写变量名（key_env）；
-    Pi 的注册表允许字面量或 "!命令"（取 key 时执行命令），我们照单全收但只读不写。
-  · **LiteLLM 作为可选后端**：装了 litellm 就能用它的 provider 目录（100+ 家）；
-    没装就完全不影响（import 保护）。
+协议由 api_mode 决定：
+  anthropic_messages   POST {base}/v1/messages        x-api-key
+  chat_completions     POST {base}/chat/completions   Bearer
+  openai_responses     POST {base}/responses          Bearer
 
-Pi 注册表格式（~/.pi/agent/models.json）：
-  {"providers": {"<id>": {"name", "baseUrl", "api", "apiKey", "authHeader",
-                          "headers", "models": [{"id", ...}]}}}
-  · api ∈ openai-completions | anthropic-messages | openai-responses
-  · apiKey 可以是字面量，也可以是 "!命令"（执行命令取 token，key 不落盘）
+配置源（按此顺序合并，后面的覆盖前面的）：
+  外部注册表（可选）→ Pi 注册表（可选）→ local/config/llm.json → 命令行覆盖
+  路径可用 CARAMEL_LLM_CONFIG / CARAMEL_PI_DIR 覆盖；key 只从环境变量取。
+
+backend 可选 litellm（装了才有）；provider 来自 Pi 且模型在 Pi 目录里时自动走 Pi 自带的 pi-ai。
 """
 from __future__ import annotations
 
@@ -36,14 +23,20 @@ from pathlib import Path
 
 PROJ = Path(__file__).resolve().parents[2]
 PROJECT_CONFIG = PROJ / "local" / "config" / "llm.json"
-HERMES_CONFIG = Path(os.path.expanduser("~/.hermes/config.yaml"))
-PI_DIR = Path(os.path.expanduser("~/.pi/agent"))
+
+# 可选来源：文件不存在就跳过，本项目自带的配置照常工作。
+PI_DIR = Path(os.path.expanduser(os.environ.get("CARAMEL_PI_DIR") or "~/.pi/agent"))
 PI_MODELS = PI_DIR / "models.json"
 PI_SETTINGS = PI_DIR / "settings.json"
 PI_AUTH = PI_DIR / "auth.json"
-HERMES_ENV = Path(os.path.expanduser("~/.hermes/.env"))
 
-# 惯用的 key 环境变量名：provider 没写 key_env 时按顺序找
+EXTERNAL_CONFIG_CANDIDATES = (
+    "~/.config/caramel/llm.json",
+    "~/.config/caramel/llm.yaml",
+    "~/.hermes/config.yaml",
+)
+EXTERNAL_ENV_CANDIDATES = ("~/.config/caramel/llm.env", "~/.hermes/.env")
+
 COMMON_KEY_ENVS = (
     "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "DASHSCOPE_API_KEY",
     "MOONSHOT_API_KEY", "KIMI_API_KEY", "SILICONFLOW_API_KEY", "OPENROUTER_API_KEY",
@@ -51,7 +44,6 @@ COMMON_KEY_ENVS = (
     "MINIMAX_API_KEY", "MINIMAX_CN_API_KEY", "LLM_API_KEY", "API_KEY",
 )
 
-# Pi / 各家共用的协议别名
 API_MODE_ALIASES = {
     "openai-completions": "chat_completions",
     "openai-chat": "chat_completions",
@@ -96,12 +88,41 @@ def _pi_ai_available() -> bool:
     return ok
 
 
-def _load_env_file() -> None:
-    """从 ~/.hermes/.env 补齐缺失的环境变量（已有的不覆盖）。"""
-    if not HERMES_ENV.exists():
-        return
+def _first_existing(candidates, env_var: str) -> Path | None:
+    """按「环境变量覆盖 → 候选列表」的顺序，找第一个存在的文件。"""
+    raw = (os.environ.get(env_var) or "").strip()
+    if raw:
+        p = Path(os.path.expanduser(raw))
+        return p if p.exists() else None
+    for cand in candidates:
+        p = Path(os.path.expanduser(cand))
+        if p.exists():
+            return p
+    return None
+
+
+def _all_existing(candidates, env_var: str) -> list:
+    """同 _first_existing，但返回全部存在的候选（外部 .env 要全部加载）。"""
+    raw = (os.environ.get(env_var) or "").strip()
+    if raw:
+        p = Path(os.path.expanduser(raw))
+        return [p] if p.exists() else []
+    return [Path(os.path.expanduser(c)) for c in candidates if Path(os.path.expanduser(c)).exists()]
+
+
+def load_env_files() -> None:
+    """从外部 .env 文件补齐缺失的环境变量（已有的不覆盖；文件不存在就跳过）。"""
+    env_paths = _all_existing(EXTERNAL_ENV_CANDIDATES, "CARAMEL_LLM_ENV")
+    for env_path in env_paths:
+        try:
+            _read_env_into(env_path)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _read_env_into(env_path: Path) -> None:
     try:
-        for line in HERMES_ENV.read_text(encoding="utf-8").splitlines():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if "=" in line and not line.startswith("#"):
                 k, v = line.split("=", 1)
@@ -113,7 +134,6 @@ def _load_env_file() -> None:
         pass
 
 
-# ---------------------------------------------------------------- 配置源
 def load_project_config() -> dict:
     """项目内配置（别人 clone 下来改这个文件）。"""
     if not PROJECT_CONFIG.exists():
@@ -125,20 +145,89 @@ def load_project_config() -> dict:
         return {}
 
 
-def load_hermes_config() -> dict:
-    """复用主公已有的 Hermes provider 配置（零迁移）。"""
-    if not HERMES_CONFIG.exists():
+def _read_structured(path: Path) -> dict:
+    """读一个 JSON 或 YAML 文件（YAML 需要可选依赖 pyyaml，缺失就当没有）。"""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001
         return {}
     try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        pass
+    try:
         import yaml
-        data = yaml.safe_load(HERMES_CONFIG.read_text(encoding="utf-8"))
+    except ImportError:
+        return {}
+    try:
+        data = yaml.safe_load(text)
         return data if isinstance(data, dict) else {}
     except Exception:  # noqa: BLE001
         return {}
 
 
+def load_external_config() -> dict:
+    """读「外部 provider 注册表」（可选来源），规范化成与项目配置同构的形状。
+
+    支持两种 schema：
+      · 通用：{"provider": ..., "providers": {...}, "fallbacks": [...]}
+      · agent 工具风格：{"model": {"provider": ...}, "providers": {...},
+                    "custom_providers": [...], "fallback_providers": [...]}
+    """
+    path = _first_existing(EXTERNAL_CONFIG_CANDIDATES, "CARAMEL_LLM_CONFIG")
+    if path is None:
+        return {}
+    raw = _read_structured(path)
+    if not raw:
+        return {}
+
+    generic = {}
+    provs = raw.get("providers")
+    if isinstance(provs, dict):
+        for name, cfg in provs.items():
+            if isinstance(cfg, dict):
+                generic[str(name)] = cfg
+    custom = {}
+    for entry in (raw.get("custom_providers") or []):
+        if isinstance(entry, dict) and entry.get("name"):
+            custom[str(entry["name"])] = entry
+
+    model = raw.get("model") if isinstance(raw.get("model"), dict) else {}
+    pname = str(model.get("provider") or "").strip()
+
+    providers = {}
+    if pname:
+        hp = generic.get(pname) or {}
+        providers[pname] = {
+            **hp,
+            "base_url": hp.get("base_url") or model.get("base_url") or "",
+            "model": hp.get("model") or model.get("default") or model.get("model") or "",
+            "api_mode": hp.get("api_mode") or model.get("api_mode") or "",
+            "key_env": hp.get("key_env") or "",
+        }
+    for name, cfg in generic.items():
+        if name != pname:
+            providers[name] = cfg
+    for name, cfg in custom.items():
+        providers[name] = {**(providers.get(name) or {}), **cfg}
+
+    fallbacks = []
+    for entry in (raw.get("fallbacks") or []):
+        if isinstance(entry, str):
+            fallbacks.append({"provider": entry})
+        elif isinstance(entry, dict) and entry.get("provider"):
+            fallbacks.append({"provider": str(entry["provider"]), "model": entry.get("model")})
+    for entry in (raw.get("fallback_providers") or []):
+        if isinstance(entry, dict) and entry.get("provider"):
+            fallbacks.append({"provider": str(entry["provider"]), "model": entry.get("model")})
+
+    primary = str(raw.get("provider") or "").strip() or pname
+    return {"provider": primary, "providers": providers, "fallbacks": fallbacks}
+
+
 def load_pi_config() -> dict:
-    """读 Pi Coding Agent 的 provider 注册表（~/.pi/agent/models.json 等）。"""
+    """读 Pi 的 provider 注册表（可选：路径可用 CARAMEL_PI_DIR 覆盖）。"""
     out = {"providers": {}, "default_provider": "", "default_model": "", "auth": {}}
     if PI_MODELS.exists():
         try:
@@ -181,7 +270,6 @@ def load_pi_config() -> dict:
     return out
 
 
-# ---------------------------------------------------------------- key 解析
 def _run_key_command(cmd: str) -> str:
     """Pi 允许把 apiKey 写成 '!命令' —— 执行命令取 key（key 不落盘）。结果进程内缓存。"""
     if cmd in _KEY_CACHE:
@@ -267,9 +355,9 @@ def resolve(overrides: dict | None = None) -> list:
     overrides 来自命令行（--llm-provider / --llm-model / --llm-base-url / …），优先级最高。
     """
     overrides = {k: v for k, v in (overrides or {}).items() if v}
-    _load_env_file()
+    load_env_files()
     proj = load_project_config()
-    hermes = load_hermes_config()
+    ext = load_external_config()
     pi = load_pi_config()
 
     raw = {}          # name -> provider dict
@@ -286,39 +374,23 @@ def resolve(overrides: dict | None = None) -> list:
         # 空值不覆盖已有值（不同源的字段互补，别互相抹掉）
         raw[name] = {k: v for k, v in merged.items() if v not in (None, "", {}, [])}
 
-    # 1) Hermes
-    hmodel = hermes.get("model") or {}
-    hprovs = hermes.get("providers") or {}
-    hname = hmodel.get("provider")
-    if hname:
-        hp = hprovs.get(hname) or {}
-        put(hname, {"base_url": hp.get("base_url") or hmodel.get("base_url"),
-                    "model": hp.get("model") or hmodel.get("default"),
-                    "api_mode": hp.get("api_mode") or hmodel.get("api_mode"),
-                    "key_env": hp.get("key_env")})
-    for pname, pcfg in hprovs.items():
+    for pname, pcfg in (ext.get("providers") or {}).items():
         put(pname, pcfg)
-    for entry in hermes.get("custom_providers") or []:
-        if isinstance(entry, dict) and entry.get("name"):
-            put(str(entry["name"]), entry)
 
-    # 2) Pi（Pi 的 schema 与项目配置同构，字段名 baseUrl/api/apiKey 都认）
     for pname, pcfg in (pi.get("providers") or {}).items():
         put(pname, pcfg)
         from_pi.add(pname)
     for pname in pi_auth:
-        put(pname, {"api_key": ""})        # 占位，保证 auth.json 里的 provider 也进链
+        put(pname, {"api_key": ""})   # 占位，保证 auth.json 里的 provider 也进链
 
-    # 3) 项目内配置（同名覆盖）
     for pname, pcfg in (proj.get("providers") or {}).items():
         put(pname, pcfg)
 
-    primary = (proj.get("provider") or pi.get("default_provider") or hname
-               or (order[0] if order else ""))
+    primary = (proj.get("provider") or pi.get("default_provider")
+               or ext.get("provider") or (order[0] if order else ""))
     if proj.get("provider") and pi.get("default_model") and not proj.get("model"):
         pass
 
-    # 4) 命令行覆盖
     if overrides.get("provider"):
         primary = overrides["provider"]
     if overrides and primary:
@@ -327,14 +399,15 @@ def resolve(overrides: dict | None = None) -> list:
         primary = "custom"
         raw.setdefault(primary, {}).update(overrides)
 
-    # 5) 兜底链：显式 fallbacks 优先，其余 provider 按顺序殿后
     fallbacks = list(proj.get("fallbacks") or [])
-    for entry in hermes.get("fallback_providers") or []:
-        if isinstance(entry, dict) and entry.get("provider"):
-            nm = str(entry["provider"])
-            fallbacks.append(nm)
-            if entry.get("model"):
-                put(nm, {**(raw.get(nm) or {}), "model": entry["model"]})
+    for entry in ext.get("fallbacks") or []:
+        nm = str(entry.get("provider") or "")
+        if not nm:
+            continue
+        fallbacks.append(nm)
+        # 兜底链的 model 只在该 provider 尚未被更高优先级来源定义时才生效
+        if entry.get("model") and not (raw.get(nm) or {}).get("model"):
+            put(nm, {"model": entry["model"]})
     seen = set()
     chain = []
     for nm in ([primary] if primary else []) + fallbacks + order:
@@ -351,7 +424,6 @@ def resolve(overrides: dict | None = None) -> list:
         if not prov["base_url"] or not prov["model"]:
             continue
         prov["from_pi"] = nm in from_pi
-        # 外包给 Pi 的引擎：provider 来自 Pi、且这个模型在 Pi 的目录里、且 Pi 可用
         if not prov.get("backend_explicit"):
             if prov["from_pi"] and prov["model"] in (prov.get("models") or []) and _pi_ai_available():
                 prov["backend"] = "pi-ai"
@@ -364,7 +436,6 @@ def resolve(overrides: dict | None = None) -> list:
     return out
 
 
-# ---------------------------------------------------------------- 协议适配
 def endpoint(prov: dict) -> str:
     base = prov["base_url"].rstrip("/")
     if prov.get("path"):
@@ -446,7 +517,6 @@ def _native_stream(prov: dict, system: str, messages: list, max_tokens: int, tim
                     d = json.loads(data)
                 except ValueError:
                     continue
-                # OpenAI Chat Completions 形状
                 ch = d.get("choices")
                 if isinstance(ch, list) and ch:
                     delta = ch[0].get("delta") or {}
@@ -455,7 +525,6 @@ def _native_stream(prov: dict, system: str, messages: list, max_tokens: int, tim
                     if ch[0].get("finish_reason"):
                         stop = ch[0]["finish_reason"]
                     continue
-                # OpenAI Responses 形状
                 if d.get("type") == "response.output_text.delta":
                     if d.get("delta"):
                         yield ("text", d["delta"])
@@ -463,7 +532,6 @@ def _native_stream(prov: dict, system: str, messages: list, max_tokens: int, tim
                 if d.get("type") in ("response.completed", "response.failed"):
                     yield ("done", {"stop_reason": stop, "usage": d.get("usage") or {}})
                     return
-                # Anthropic 形状
                 kind = d.get("type")
                 if kind == "content_block_delta":
                     dl = d.get("delta") or {}

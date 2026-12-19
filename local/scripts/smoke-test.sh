@@ -16,20 +16,25 @@ PY="$P/.venv/bin/python"
 mkdir -p generations
 
 echo "### 1) 女声 normal"
-"$PY" caramel.py -o 01_female_normal.wav "Hey, um... I'm Caramel. This is actually my voice." 2>&1 | tail -2
+"$PY" caramel.py -o 01_female_normal.wav "Hey, um... I'm Caramel. This is actually my voice." 2>&1 | tail -2 || exit 1
 echo "### 2) 男声 happy"
-"$PY" caramel.py --voice caramel-2-male --tone happy -o 02_male_happy.wav "Wait, hold on... you actually got the apartment?" 2>&1 | tail -2
+"$PY" caramel.py --voice caramel-2-male --tone happy -o 02_male_happy.wav "Wait, hold on... you actually got the apartment?" 2>&1 | tail -2 || exit 1
 echo "### 3) 女声 excited"
-"$PY" caramel.py --tone excited -o 03_female_excited.wav "I can't believe you remembered." 2>&1 | tail -2
+"$PY" caramel.py --tone excited -o 03_female_excited.wav "I can't believe you remembered." 2>&1 | tail -2 || exit 1
 
 echo "### 音频属性校验"
 "$PY" - <<'PYEOF'
-import glob, os, soundfile as sf
+import os, soundfile as sf
 import numpy as np
+
+EXPECTED = ("01_female_normal.wav", "02_male_happy.wav", "03_female_excited.wav")
 ok = True
-for f in sorted(glob.glob("generations/*.wav")):
-    if f.endswith("demo_join.wav"):
-        continue  # ffmpeg 派生拼接件，不属模型输出断言集
+for name in EXPECTED:
+    f = os.path.join("generations", name)
+    if not os.path.exists(f):
+        print("FAIL %s 缺失（合成没产出文件）" % f)
+        ok = False
+        continue
     data, sr = sf.read(f, always_2d=False)
     info = sf.info(f)
     peak = float(np.max(np.abs(data))) if data.size else 0.0

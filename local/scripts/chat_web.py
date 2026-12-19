@@ -44,7 +44,7 @@ import llm_client  # noqa: E402  多 provider 客户端（模型目录 / 引擎�
 import web as upstream_web  # noqa: E402  upstream 自己的网页实现
 from caramel import OUT_DIR, SAMPLE_RATE, STYLES, VOICES, CaramelEngine  # noqa: E402
 
-# voice-loop.py 文件名带连字符，不能直接 import，按路径加载（不改动该文件名与既有文档）
+# 文件名带连字符，不能直接 import，按路径加载
 import importlib.util as _ilu  # noqa: E402
 
 _spec = _ilu.spec_from_file_location("voice_loop", SCRIPTS / "voice-loop.py")
@@ -55,9 +55,7 @@ MAX_CHAT_BYTES = 16 * 1024 * 1024
 MAX_AUDIO_SEC = 60
 
 
-# ---------------------------------------------------------------- 浏览器面板
-# 必须是 raw 字符串：面板里的 JS 自带 \n 转义（非 raw 会被 Python 先吃掉，
-# 浏览器里就成了「字符串里换行」= 整段脚本语法错误 ⇒ 面板全哑）。
+# 必须 raw 字符串：面板 JS 自带 \n 转义，非 raw 会被 Python 先吃掉 → 整段脚本语法错误。
 CHAT_PANEL = r"""
 <style>
 #chat{border:1px solid var(--fg,#888);border-radius:10px;padding:12px 14px;margin:0 0 18px;}
@@ -104,7 +102,7 @@ CHAT_PANEL = r"""
       <option value="whole">整段（语气可选）</option>
     </select></label>
     <label>麦克风 <select id="cDev"><option value="">浏览器默认</option></select></label>
-    <label>文本模型 <select id="cModel" title="当应答脑的大模型（目录 = Pi 的 models.json + 本项目覆盖配置；★ = 当前默认）"></select></label>
+    <label>文本模型 <select id="cModel" title="当应答脑的大模型（目录 = 已配置的大模型来源合并结果；★ = 当前默认）"></select></label>
     <label>语速 <input type="range" id="cRate" min="0.7" max="1.4" step="0.05" value="1" style="width:96px">
       <span id="cRateVal">1.00×</span></label>
     <button type="button" class="link-btn" id="cStopPlay" title="立刻停掉正在播放的一切（实时语音 + 回放）">⏹ 停止播放</button>
@@ -466,8 +464,8 @@ CHAT_PANEL = r"""
     if (cfgd.styles.indexOf("normal") >= 0) { styleSel.value = "normal"; }
   }).catch(function () {});
 
-  // 模型选择器：目录来自服务端 /api/models（= Pi 的注册表 + 本项目的覆盖配置）。
-  // 只读不改 —— 想加模型改 Pi 的 models.json，刷新页面就能看到。
+  // 模型选择器：目录来自服务端 /api/models（本项目配置 + 可选的外部注册表合并结果）。
+  // 只读不改 —— 想加模型就改对应的注册表文件，刷新页面就能看到。
   function fillModels(data) {
     if (!modelSel) { return; }
     var saved = "";
@@ -584,7 +582,6 @@ def build_page() -> str:
     raise RuntimeError("upstream web.py 的页面骨架变了，注入锚点 <main>/<body> 都没找到，需要更新 build_page()。")
 
 
-# ---------------------------------------------------------------- 音频与应答
 def decode_audio(b64: str, max_sec: int = MAX_AUDIO_SEC) -> Path:
     """浏览器上传的音频（webm/opus 或 mp4）→ 16k 单声道 wav，whisper 需要这个格式。"""
     tmpdir = Path(tempfile.mkdtemp(prefix="caramel_chat_"))
@@ -604,7 +601,7 @@ def model_override(pick: str) -> dict:
     """把 UI 传来的 'provider|model' 转成 llm_client.resolve() 的覆盖参数。
 
     只覆盖 provider / model —— base_url、key、协议仍按该 provider 自己的配置走：
-    Pi 的注册表优先，我们的 local/config/llm.json 可以压过它 ⇒ 这边能用另一套。
+    本项目的 local/config/llm.json 优先级最高，可以压过外部注册表 ⇒ 这边能用另一套。
     """
     pick = (pick or "").strip()
     if not pick:
@@ -649,11 +646,7 @@ def analyze_turn(req: dict) -> tuple:
     reply = voice_loop.llm_reply(transcript, level, role, hist,
                                  override=model_override(req.get("model_pick")))
     if reply.startswith("LLM brain"):
-        # 大脑不可用（如限流 429）时不要把错误串当台词合成出来
         raise ValueError("应答大脑暂时不可用：" + reply.replace("LLM brain", "").strip(" :"))
-    # 长度：**不砍回复**。上游实测长回复错词率 8.5%（短回复 2.1%）⇒ 治本是让模型写短
-    # （提示词里已要求「更少、更简单的词」）；万一还是长了，就**分批**合成，
-    # 每批都是短句 ⇒ 音频质量照样好，内容也不丢。
     batches, cut_batch = voice_loop.plan_batches(reply)
     stats = {"reply_words": voice_loop.word_count(reply),
              "reply_target": voice_loop.MAX_REPLY_WORDS,
@@ -695,7 +688,6 @@ def chat_pipeline(server, req: dict) -> dict:
 def synthesize(server, text: str, voice: str, style: str, best_of: int = 1,
                seed=None, out_name: str = None):
     """按句切分 → 逐段合成 → 拼成一个 wav。返回 (path, duration, elapsed)。"""
-    # 分批：每批 1–3 句、≤28 词（上游：split long text into shorter pieces）
     chunks, _cut = voice_loop.plan_batches(text)
     chunks = [c for c in chunks if c.strip()]
     if not chunks:
@@ -938,10 +930,9 @@ class ChatHandler(upstream_web.Handler):
 
             def take(sents):
                 for s in sents:
-                    # 一句太长就再切（≤28 词）；每一小段单独合成
                     for part in voice_loop.split_for_tts(s):
                         if not part.strip():
-                            continue                    # 纯 emoji / 纯符号 → 没内容可念
+                            continue
                         if not push(part):
                             return
 
@@ -968,8 +959,7 @@ class ChatHandler(upstream_web.Handler):
                         take(sents)
                     elif kind == "final":
                         final_text[0] = val
-                        # final 必须 == 已发出的 delta 拼接；只补真正多出来的尾巴，
-                        # 整段重发会导致同一句被合成两遍
+                        # final 必须 == 已发出的 delta 拼接；只补多出来的尾巴，否则同一句合成两遍
                         if not cut[0] and val.startswith(buf):
                             tail = val[len(buf):]
                             if tail:
@@ -986,7 +976,7 @@ class ChatHandler(upstream_web.Handler):
                     errored[0] = True
                     ev_q.put(("error", "应答脑异常：" + str(exc)))
             finally:
-                # 收尾永远不能卡住合成线程：哪怕 flush_tail 炸了，也要把 None 送出去
+                # 收尾必须把 None 送出去：哪怕 flush_tail 炸了，合成线程也不能永久挂着
                 try:
                     flush_tail()
                     if not errored[0]:
@@ -1008,7 +998,7 @@ class ChatHandler(upstream_web.Handler):
 
             为什么等一等：同一口气里接着说的两三句，合成成一批才像**一整句话**；
             分开合成就是「一段一段放」（每批都是模型独立的一次生成 = 各自一次起音）。
-            实测本机 LLM 的句子到达间隔：常见的 0–0.1 s（能并进一批），
+            实测 LLM 的句子到达间隔：常见的 0–0.1 s（能并进一批），
             真有停顿的会隔 1 s 以上（那就该分开，停顿本身要听得见）。
 
             合并窗口 250 ms；回复一结束就立刻冲刷（不等窗口）。
