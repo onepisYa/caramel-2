@@ -25,6 +25,103 @@ Caramel-2 是一个 **1.1B 参数的英语语音合成模型**：你给它一段
 
 ---
 
+### 0.1 五分钟验收清单（照着做一遍，全绿就算装好了）
+
+本机 2026-12-19 09:5x 实测通过。下面每一条的「预期」都是真实输出，不是估的。
+
+#### 第 1 步 · 命令行体检（2 分钟，退出码全是 0）
+
+```bash
+cd ~/Projects/caramel-2
+
+bash local/scripts/verify-weights.sh; echo "EXIT=$?"   # 权重完整性
+bash local/scripts/smoke-test.sh;     echo "EXIT=$?"   # 三句真合成
+bash local/scripts/asr.sh generations/01_female_normal.wav   # 转写能力
+```
+
+| 命令 | 预期输出 | 不对时看 |
+|---|---|---|
+| `verify-weights.sh` | 5 行 `VERIFY ... PASS`，最后 `EXIT=0` | 有 FAIL ⇒ 重跑 `fetch-weights.sh` |
+| `smoke-test.sh` | 若干 `PASS generations/... sr=48000 ch=1 ...` + `SMOKE PASS` + `demo_join.wav OK` + `EXIT=0` | 报 `mlx` 缺失 ⇒ `bootstrap.sh` |
+| `asr.sh` | 一行英文句子（本机实测：`Hey, I'm Caramel, this is actually my voice.`） | 报错 ⇒ 看 §4 表格 |
+
+想连环境一起重建（最彻底、最慢）：`bash local/scripts/bootstrap.sh` → 末行 `BOOTSTRAP OK`。
+
+#### 第 2 步 · 网页对话台（1 分钟起手，3 分钟玩明白）
+
+```bash
+cd ~/Projects/caramel-2
+.venv/bin/python local/scripts/chat_web.py          # 端口被占就加 --port 7870
+```
+
+浏览器打开 **http://127.0.0.1:7860**。页面**上半部分是对话台**、下半部分是上游原版合成台（两边都能用）。
+
+按这个顺序点一遍，每一步都有可观察的信号：
+
+| # | 做什么 | 预期现象 | 本机实测 |
+|---|---|---|---|
+| 1 | 打字框输入 `Um, that sounds fun. <p:300>`，按 Enter | 对方（女声）**边生成边出声**，字幕行出现 | 流式首声 **0.13 s**（冷启 0.38 s） |
+| 2 | 点「🎲 换一稿」 | 同一句换一个 seed 重合成，**语气/停顿变样** | 文件落 `generations/chat_<hash>.wav` |
+| 3 | 点**对方**那句话旁的「▶ 回放」 | 播**女声**（caramel-2-female） | 生成的音频秒出 |
+| 4 | 点**你**说过的话旁的「▶ 回放」 | 播**男声**（caramel-2-male） | 同（文字,音色,语气,seed）只合成一次，之后秒回 |
+| 5 | 拖「语速」滑块到 0.8× / 1.3× | **正在播的声音**当场变速，音调不变 | 0.70×–1.40× 实时生效 |
+| 6 | 点「● 录音」→ 说话 → 点「■ 停止」 | 自动识别 → 自动应答 → 自动出声 | 一轮约 11 s（ASR + 大脑 + 合成） |
+| 7 | 切「整段」模式 + 选语气（如 happy） | 语气选择器**这时才可用**（流式模式固定 normal） | — |
+
+命令行也能直接打这几个接口（不想开浏览器时）：
+
+```bash
+# 文字对话（整段，字幕在返回 JSON 里）
+curl -s -X POST http://127.0.0.1:7860/api/chat -H 'Content-Type: application/json' \
+  -H 'Origin: http://127.0.0.1:7860' \
+  -d '{"text":"Hi! How was your day?","role":"tutor","level":"beginner",
+       "partner_voice":"caramel-2-female","my_voice":"caramel-2-male","style":"happy","best_of":1}'
+
+# 流式：body 是 float32 PCM，字幕在响应头 X-Transcript / X-Reply
+curl -s -D - -o out.bin -w 'TTFB=%{time_starttransfer}s TOTAL=%{time_total}s\n' \
+  -X POST http://127.0.0.1:7860/api/chat/stream -H 'Content-Type: application/json' \
+  -H 'Origin: http://127.0.0.1:7860' \
+  -d '{"text":"Hey! What are we doing today?","role":"partner","partner_voice":"caramel-2-female"}'
+
+# 只合成不问答（可带 seed 做「换一稿」）
+curl -s -X POST http://127.0.0.1:7860/api/speak -H 'Content-Type: application/json' \
+  -H 'Origin: http://127.0.0.1:7860' \
+  -d '{"text":"I did. <p:500> I still cannot believe it.","voice":"caramel-2-male","style":"normal","seed":424242}'
+```
+
+实测：`/api/speak` 冷调 **3.75 s**（4.96 s 音频）→ 同参数再调 **0.001 s**（`"cached": true`）；
+流式 `TTFB=2.52s`（含 LLM 往返）、`TOTAL=4.54s`、下载 **983040 B** PCM。
+
+#### 第 3 步 · 终端语音循环（可选，1 分钟）
+
+```bash
+cd ~/Projects/caramel-2
+.venv/bin/python local/scripts/voice-loop.py --list-devices     # 先看麦
+.venv/bin/python local/scripts/voice-loop.py --auto --max-sec 20 --silence 1.2 \
+  --brain llm --role tutor --level intermediate                # 免回车，20 秒封顶
+```
+
+本机设备：**0 = iPhone 14 麦克风（连续互通，多半是死的）**，**1 = MacBook Pro 内置麦**。
+不指定 `--device` 时脚本会自动探测最响的那个；两个都不响就显式 `--device 1`。
+
+#### 怎么停
+
+对话台：终端里按 `Ctrl-C`（别直接关浏览器 —— 浏览器关了服务还在跑）。
+终端循环：再按一次 `Ctrl-C`；或先按回车说完让它停。
+
+#### 已知坑（照抄解法）
+
+| 现象 | 原因 | 解法 |
+|---|---|---|
+| `Address already in use` / 7860 打不开 | 上一轮服务还活着 | `lsof -nP -iTCP:7860 -sTCP:LISTEN` 查到 PID 后 `kill <PID>`，或直接换端口 `--port 7870` |
+| 第一次点击很久没声 | 模型还在加载 | 第一次合成要 **10–15 秒**（加载 1.1B），之后就快了 |
+| 录音录到静音 | 选到已死的 iPhone 连续互通麦 | 用 `--list-devices` 看电平，或页面里换麦克风 |
+| 对话台应答慢 / 答非所问 | 主 LLM 源限流（HTTP 429），已自动切备用源 | 不用管，等限流恢复；备用源话偏长、偶尔带 emoji |
+| 流式模式下语气选不了 | upstream `engine.stream()` 硬编码 `style="normal"` | 想要语气就切「整段」模式 |
+| 端口换了之后浏览器打不开 | 页面地址没跟着换 | 地址栏改成 `http://127.0.0.1:7870` |
+
+---
+
 ## 1. 怎么启动
 
 ### 1.1 命令行（最快，一条命令出音频）
