@@ -1,11 +1,14 @@
 {
   "_readme": [
-    "改这个文件就能换大模型，别人 clone 下来改这里就能用自己的 key。",
-    "provider：当前主源的名字。providers：可用的源，按顺序当兜底。",
+    "换大模型改这个文件就行，不用改代码。三份注册表会自动合并，优先级从高到低：",
+    "  1) 本文件（local/config/llm.json）",
+    "  2) Pi Coding Agent 的注册表（~/.pi/agent/models.json + settings.json + auth.json）",
+    "  3) Hermes 的配置（~/.hermes/config.yaml 的 model.* / providers.* / fallback_providers）",
+    "字段两种写法都认：base_url 或 baseUrl、api_mode 或 api（openai-completions /",
+    "anthropic-messages / openai-responses）、api_key 或 apiKey。",
     "key_env：key 放在哪个环境变量里（key 永远不写进文件）；本地免鉴权就留空。",
-    "api_mode：anthropic_messages（Anthropic 风格）/ chat_completions（OpenAI 风格）。",
-    "chat_completions 兼容 OpenAI / DeepSeek / 通义 / Kimi / SiliconFlow / OpenRouter /",
-    "Ollama / LM Studio / vLLM / OneAPI / LiteLLM 代理等一大票服务。",
+    "apiKey 也可以写 \"!命令\"，取 key 时执行该命令（Pi 的用法，key 不落盘）。",
+    "backend: litellm = 走 LiteLLM（需要 pip install litellm）。",
     "示例条目默认 disabled；填好 key 后把 disabled 改成 false 即可启用。"
   ],
   "provider": "minimax-cn",
@@ -49,6 +52,7 @@
       "model": "anthropic/claude-sonnet-4-5",
       "key_env": "LITELLM_MASTER_KEY",
       "api_mode": "chat_completions",
+      "backend": "litellm",
       "disabled": true
     }
   },

@@ -471,10 +471,13 @@ EOF
 | 来源 | 作用 | 适合谁 |
 |---|---|---|
 | `local/config/llm.json` | **首选**：项目内可编辑，换 provider / 模型 / 协议都改这里 | 别人 clone 下来改这个就能用自己的 key |
+| `~/.pi/agent/models.json` | **Pi Coding Agent 的 provider 注册表**（自动读取，零配置） | 用 Pi 的人：Pi 支持的模型这里直接就能选 |
 | `~/.hermes/config.yaml` | 复用你已有的 Hermes provider 配置（`model.provider` + `providers.*` + `fallback_providers`） | 已经在用 Hermes 的人，零迁移 |
 | 环境变量 | key 放哪儿（`key_env` 指定变量名） | 所有人 |
 
-优先级：`local/config/llm.json` → `~/.hermes/config.yaml` → 惯用环境变量 → 内置预设。
+优先级：命令行覆盖 → `local/config/llm.json` → `~/.hermes/config.yaml`（Pi 的注册表在两者之间）→ 惯用环境变量 → 内置预设。
+
+**三份注册表是合并的**，不是三选一：同一个 provider 名会以项目配置为准，缺的字段由 Pi / Hermes 补上。
 
 #### 配置文件长什么样
 
@@ -516,9 +519,26 @@ EOF
 |---|---|---|
 | `anthropic_messages` | `x-api-key` + `/v1/messages`，正文在 `content_block_delta` | MiniMax、Anthropic 官方、TeleAI、不少国产推理服务 |
 | `chat_completions` | `Authorization: Bearer` + `/chat/completions`，正文在 `choices[0].delta.content` | OpenAI、DeepSeek、通义、Kimi、SiliconFlow、OpenRouter、Ollama、LM Studio、vLLM、OneAPI、**LiteLLM 代理** |
+| `openai_responses` | `Authorization: Bearer` + `/responses`，正文在 `response.output_text.delta` | OpenAI Responses 协议、Codex 类网关 |
 
 > **想用现成的包（LiteLLM）？不用改代码。** LiteLLM 代理暴露的就是 OpenAI 兼容端点，起一个代理 → 把 `base_url` 指过去 + `api_mode: chat_completions` 即可：
 > `litellm --model anthropic/claude-sonnet-4-5 --model openai/gpt-4o-mini`（默认监听 4000 端口）。
+
+#### 现成的包 & 本地模型仓库（「巨人肩膀」我们怎么用）
+
+| 现成物 | 是什么 | 我们怎么用 |
+|---|---|---|
+| **Pi Coding Agent** | npm 包 `@earendil-works/pi-ai`（20+ provider 的统一 LLM API）+ CLI；provider 注册表在 `~/.pi/agent/models.json` | **直接读它的注册表**（不装任何东西、零依赖）。它的 `api` 字段（`openai-completions` / `anthropic-messages` / `openai-responses`）就是我们认的三种协议；它的 `apiKey` 支持 `!命令` 取 token，我们照抄 |
+| **LiteLLM** | Python 包 / 代理，100+ provider，一个 `provider/model` 字符串 | **可选后端**：装了 litellm 就写 `"backend": "litellm"`，模型名直接用 `anthropic/claude-sonnet-4-5`；没装完全不影响（import 保护）。也可以只把它当 OpenAI 兼容代理用（`api_mode: chat_completions`），零依赖 |
+| **Ollama** | 本地模型仓库（`ollama pull qwen2.5:7b` 这种「模型包」）+ OpenAI 兼容接口 | 直接填 `base_url: http://127.0.0.1:11434/v1`、`api_mode: chat_completions`、`key_env` 留空即可 —— **应答脑也能完全离线** |
+
+**为什么没把 pi-ai / LiteLLM 装成依赖？**
+
+- Pi 的 LLM 层是 **Node/TypeScript** 包，塞不进 Python venv；我们要的只是它的**配置**，不是它的运行时 —— 读一份 JSON 就够，零依赖零迁移。
+- LiteLLM 是重依赖（拖 openai / tiktoken / pydantic 一串），且 2026 年有过两次被投毒的 PyPI 发布；这个项目的卖点是「clone → 下模型 → 直接跑」，多一个重依赖就多一道坎。所以做成**可选后端**：想要的人自己装。
+- 我们的原生适配器只有约 80 行、**只依赖标准库** —— 对一个「本地语音聊天面板」来说，**少一个依赖就少一个供应链面**。
+
+**现在能用的 provider（实测）**：本机已解析出 `minimax-cn`（MiniMax-M3.1-Flash / M4 / M3 / M2.7 等 4 个模型）、`teleai`（Xing4.1-Preview 等 3 个）、`step`（step-5，OpenAI 兼容）—— 三个源全部实测返回正常文本。
 
 #### 三种换法
 
