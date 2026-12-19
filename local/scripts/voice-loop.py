@@ -38,6 +38,9 @@ sys.path.insert(0, str(PROJ))
 
 from caramel import SAMPLE_RATE, VOICES, CaramelEngine  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import llm_client  # noqa: E402  多 provider × 多协议客户端
+
 WHISPER_IDX = "https://mirrors.aliyun.com/pypi/simple/"
 ASR_ENV = dict(os.environ)
 
@@ -240,42 +243,77 @@ def strip_pause_tags(text: str) -> str:
     return re.sub(r"\s{2,}", " ", PAUSE_TAG_RE.sub("", text)).strip()
 
 
-def llm_reply(text: str, level: str, role: str, history: list) -> str:
-    import urllib.request
+# ---------------------------------------------------------------- 应答脑（LLM）
+#
+# 大模型源从哪来（优先级从高到低）：
+#   1) local/config/llm.json          ← 项目内可编辑；别人 clone 下来改这个文件就能用自己的 key
+#   2) ~/.hermes/config.yaml          ← 复用主公既有的 providers.* / model.* / fallback_providers
+#   3) 惯用环境变量（ANTHROPIC_API_KEY / OPENAI_API_KEY / …）
+#   4) 内置预设（minimax-cn）
+#
+# 协议由 api_mode 决定：
+#   anthropic_messages  Anthropic 风格（x-api-key + /v1/messages）
+#   chat_completions    OpenAI 风格（Bearer + /chat/completions）—— 兼容 OpenAI / DeepSeek /
+#                       通义 / Kimi / SiliconFlow / OpenRouter / Ollama / LM Studio / vLLM /
+#                       OneAPI / LiteLLM 代理等一大票服务
+#   可选：export CARAMEL_LLM_THINKING=off  （关掉思考；不认这个参数的模型会 400 并自动去掉重试）
+#
+# 密钥**永远只从环境变量取**：代码与 git 里没有任何密钥字面量。
+# 实现见 local/scripts/llm_client.py。
+ENV_THINKING = "CARAMEL_LLM_THINKING"
+LLM_TIMEOUT = 90
+LLM_OVERRIDE: dict = {}     # 命令行覆盖（--llm-provider / --llm-model / …）
+_SENT_BOUNDARY = re.compile(r'(?<=[.!?">])\s+')
 
+
+def _flag_off(name: str) -> bool:
+    return (os.environ.get(name) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def split_incremental(buf: str, max_chars: int = 220) -> tuple:
+    """从缓冲区里切出**已经说完整**的句子，返回 (句子列表, 剩余缓冲)。
+
+    流式专用：LLM 的文字是一块块来的，切出完整句就立刻送去合成，
+    不用等整段回复结束 —— 这是「点一下就出声」的关键。
+    """
+    out = []
+    while buf:
+        m = _SENT_BOUNDARY.search(buf)
+        if m:
+            s = buf[:m.start()].strip()
+            buf = buf[m.end():]
+            if s:
+                out.append(s)
+            continue
+        if len(buf) >= max_chars:
+            cut = buf.rfind(" ", 0, max_chars)
+            if cut <= 0:
+                cut = max_chars
+            s = buf[:cut].strip()
+            buf = buf[cut:].strip()
+            if s:
+                out.append(s)
+            continue
+        break
+    return out, buf
+
+
+def _llm_candidates() -> list:
+    """列出可用的 LLM 源（主源优先，其余按配置顺序兜底）。
+
+    解析规则见 local/scripts/llm_client.py 的 resolve()：
+    项目内 local/config/llm.json → ~/.hermes/config.yaml → 惯用环境变量 → 内置预设。
+    """
     _load_env_file()
+    provs = llm_client.resolve(LLM_OVERRIDE)
+    if _flag_off(ENV_THINKING):
+        for p in provs:
+            p.setdefault("extra_body", {}).setdefault("thinking", {"type": "disabled"})
+    return provs
 
-    cfg_path = Path(os.path.expanduser("~/.hermes/config.yaml"))
-    if not cfg_path.exists():
-        return "LLM brain needs ~/.hermes/config.yaml (not found)."
-    import yaml
-    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
 
-    model_cfg = cfg.get("model", {}) or {}
-    provs = cfg.get("providers", {}) or {}
-    prov_name = model_cfg.get("provider")
-
-    # 候选 provider：主源优先，其余按配置顺序兜底（限流/故障时自动换源）
-    candidates = []
-
-    def add_candidate(pname, pcfg, primary):
-        pcfg = pcfg or {}
-        base_url = pcfg.get("base_url") or (model_cfg.get("base_url") if primary else None)
-        mdl = pcfg.get("model") or (model_cfg.get("default") if primary else None)
-        key_env = pcfg.get("key_env") or (pname or "").upper().replace("-", "_") + "_API_KEY"
-        key = os.environ.get(key_env)
-        if base_url and mdl and key:
-            candidates.append({"name": pname or "?", "base_url": base_url,
-                               "model": mdl, "key": key, "primary": primary})
-
-    add_candidate(prov_name, provs.get(prov_name), True)
-    for pname, pcfg in provs.items():
-        if pname != prov_name:
-            add_candidate(pname, pcfg, False)
-
-    if not candidates:
-        return "LLM brain: provider/base_url/model/key not resolvable from config or env."
-
+def _llm_prompt(text: str, level: str, role: str, history: list) -> tuple:
+    """构造 (system, messages)。"""
     role_prompt = {
         "tutor": ("You are an English speaking coach for a Chinese learner. "
                   "Reply in natural spoken English, 1-3 short sentences. "
@@ -303,34 +341,92 @@ def llm_reply(text: str, level: str, role: str, history: list) -> str:
         msgs.append({"role": "user", "content": q})
         msgs.append({"role": "assistant", "content": a})
     msgs.append({"role": "user", "content": text})
+    return system, msgs
 
+
+def llm_reply_stream(text: str, level: str, role: str, history: list):
+    """流式应答脑。产出：
+         ('delta', 片段)  正文增量（思考块已剔除，只留要说出口的部分）
+         ('final', 全文)  结束（== 所有 delta 拼起来）
+         ('error', 说明)  所有源都失败
+    主源 429 / 超时 / 空文本 → 自动切备用源。"""
+    import http.client
+    import urllib.error
+
+    cands = _llm_candidates()
+    if not cands:
+        yield ("error", "LLM brain: 没有可用的大模型源"
+                        "（检查 local/config/llm.json，或设好 key 的环境变量）。")
+        return
+    system, msgs = _llm_prompt(text, level, role, history)
     errors = []
-    for cand in candidates:
-        body = json.dumps({
-            "model": cand["model"],
-            # 兜底源往往是推理模型，思考会吃掉大部分预算，正文要给够
-            "max_tokens": 300 if cand["primary"] else 1500,
-            "system": system,
-            "messages": msgs,
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            cand["base_url"].rstrip("/") + "/v1/messages",
-            data=body,
-            headers={"x-api-key": cand["key"], "anthropic-version": "2023-06-01",
-                     "content-type": "application/json"},
-        )
+    for cand in cands:
+        acc = []
+        stop = None
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:  # noqa: BLE001
+            for kind, val in llm_client.stream(cand, system, msgs,
+                                               cand.get("max_tokens") or 800, LLM_TIMEOUT):
+                if kind == "text":
+                    if val:
+                        acc.append(val)
+                        yield ("delta", val)
+                elif kind == "done":
+                    stop = (val or {}).get("stop_reason")
+                    break
+        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as exc:
             errors.append("%s: %s" % (cand["name"], exc))
+            partial = "".join(acc)
+            if len(partial.strip()) >= 8:   # 已经说了一半 → 就用这半句，不再切源重复
+                yield ("final", partial)
+                return
             continue
-        parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
-        out = " ".join(p for p in parts if p).strip()
-        if out:
-            return out
+        full = "".join(acc)          # 不 strip：必须和 delta 逐字一致，
+        if full.strip():            # 否则调用方对不上会把整段当增量重发一遍
+            if stop == "max_tokens":
+                errors.append("%s: 输出被 max_tokens 截断" % cand["name"])
+            yield ("final", full)
+            return
         errors.append("%s: empty text" % cand["name"])
-    return "LLM brain failed: " + " | ".join(errors)
+    yield ("error", "LLM brain failed: " + " | ".join(errors))
+
+
+def llm_reply(text: str, level: str, role: str, history: list) -> str:
+    """阻塞式应答（保留旧的调用方式），内部走同一条 SSE 链路。"""
+    parts, err = [], ""
+    for kind, val in llm_reply_stream(text, level, role, history):
+        if kind == "delta":
+            parts.append(val)
+        elif kind == "final":
+            return val.strip()
+        elif kind == "error":
+            err = val
+    return "".join(parts).strip() or err
+
+def stream_with_style(engine, text: str, voice: str, style: str = "normal"):
+    """按指定语气流式合成。
+
+    upstream 的 engine.stream() 把语气**硬编码成 normal**（caramel.py:790），所以网页上的
+    语气选择器以前是灰的。这里照抄 upstream stream() 的分块逻辑，但改调它的
+    _patches(text, voice, seed, steps, style, schedule) 把语气接进去 —— 上游文件零改动。
+    upstream 哪天换了私有 API，这里自动退回 engine.stream()（语气退回 normal）。
+    """
+    import mlx.core as mx
+    from caramel import STYLES
+    if style not in STYLES:
+        style = "normal"
+    patches = getattr(engine, "_patches", None)
+    if patches is None:
+        yield from engine.stream(text, voice)
+        return
+    state, pending = {}, []
+    for patch in patches(text, voice, 697, 7, style, "cosine125_180"):
+        pending.append(patch)
+        if len(pending) == 2:          # 320 ms 一块，和 upstream stream() 一致
+            yield engine.vocoder.decode(mx.concatenate(pending, axis=1), state)
+            pending.clear()
+    if pending:
+        yield engine.vocoder.decode(pending[0], state)
+
 
 def script_reply(text: str, lines: list, state: dict) -> str:
     if not lines:
@@ -424,7 +520,18 @@ def main() -> int:
     ap.add_argument("--silence", type=float, default=1.2,
                     help="auto 模式下静音多久算说完（秒）")
     ap.add_argument("--list-devices", action="store_true", help="列出麦克风后退出")
+    ap.add_argument("--llm-provider", default="", help="覆盖 LLM provider 名（见 local/config/llm.json）")
+    ap.add_argument("--llm-model", default="", help="覆盖模型名")
+    ap.add_argument("--llm-base-url", default="", help="覆盖 base_url")
+    ap.add_argument("--llm-api-mode", default="",
+                    choices=["", "anthropic_messages", "chat_completions"], help="协议")
+    ap.add_argument("--llm-key-env", default="", help="key 放在哪个环境变量里")
     args = ap.parse_args()
+
+    global LLM_OVERRIDE
+    LLM_OVERRIDE = {"provider": args.llm_provider, "model": args.llm_model,
+                    "base_url": args.llm_base_url, "api_mode": args.llm_api_mode,
+                    "key_env": args.llm_key_env}
 
     if args.list_devices:
         return list_devices()

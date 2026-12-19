@@ -60,13 +60,15 @@ cd ~/Projects/caramel-2
 
 | # | 做什么 | 预期现象 | 本机实测 |
 |---|---|---|---|
-| 1 | 打字框输入 `Um, that sounds fun. <p:300>`，按 Enter | 对方（女声）**边生成边出声**，字幕行出现 | 流式首声 **0.13 s**（冷启 0.38 s） |
+| 1 | 打字框输入 `Um, that sounds fun. <p:300>`，按 Enter | 对方（女声）**边生成边出声**，字幕一行行长出来 | 端到端首声 **2.1–2.5 s**（LLM 出字约 1.9 s + 合成 0.25 s） |
 | 2 | 点「🎲 换一稿」 | 同一句换一个 seed 重合成，**语气/停顿变样** | 文件落 `generations/chat_<hash>.wav` |
 | 3 | 点**对方**那句话旁的「▶ 回放」 | 播**女声**（caramel-2-female） | 生成的音频秒出 |
 | 4 | 点**你**说过的话旁的「▶ 回放」 | 播**男声**（caramel-2-male） | 同（文字,音色,语气,seed）只合成一次，之后秒回 |
 | 5 | 拖「语速」滑块到 0.8× / 1.3× | **正在播的声音**当场变速，音调不变 | 0.70×–1.40× 实时生效 |
 | 6 | 点「● 录音」→ 说话 → 点「■ 停止」 | 自动识别 → 自动应答 → 自动出声 | 一轮约 11 s（ASR + 大脑 + 合成） |
-| 7 | 切「整段」模式 + 选语气（如 happy） | 语气选择器**这时才可用**（流式模式固定 normal） | — |
+| 7 | 选语气（如 happy），两种模式各试一次 | **两种模式语气都生效**（流式也能选） | 同种子同语气 = 同结果 |
+| 8 | 播放中点「⏹ 停止播放」 | 声音**立刻停**，不再继续念 | 实时语音与回放都能停 |
+| 9 | 连点两次「▶ 回放」 | **不会叠音**：第二次变暂停，再点继续 | 120 ms 内的重复点击直接忽略 |
 
 命令行也能直接打这几个接口（不想开浏览器时）：
 
@@ -77,10 +79,19 @@ curl -s -X POST http://127.0.0.1:7860/api/chat -H 'Content-Type: application/jso
   -d '{"text":"Hi! How was your day?","role":"tutor","level":"beginner",
        "partner_voice":"caramel-2-female","my_voice":"caramel-2-male","style":"happy","best_of":1}'
 
-# 流式：body 是 float32 PCM，字幕在响应头 X-Transcript / X-Reply
+# 流式（默认 SSE 协议）：delta=字幕增量，pcm=base64 音频块，final=收尾
+curl -sN -X POST http://127.0.0.1:7860/api/chat/stream -H 'Content-Type: application/json' \
+  -H 'Origin: http://127.0.0.1:7860' \
+  -d '{"text":"Hey! What are we doing today?","role":"partner","partner_voice":"caramel-2-female"}'
+# 输出形如：
+#   event: delta / data: {"text":"Hey! What"}
+#   event: pcm   / data: {"b64":"AAAA..."}
+#   event: final / data: {"reply":"...","partner_file":"chat_xxx.wav"}
+
+# 想要「裸 PCM body + 字幕在响应头」的旧协议，加这个请求头即可：
 curl -s -D - -o out.bin -w 'TTFB=%{time_starttransfer}s TOTAL=%{time_total}s\n' \
   -X POST http://127.0.0.1:7860/api/chat/stream -H 'Content-Type: application/json' \
-  -H 'Origin: http://127.0.0.1:7860' \
+  -H 'Origin: http://127.0.0.1:7860' -H 'Accept: application/octet-stream' \
   -d '{"text":"Hey! What are we doing today?","role":"partner","partner_voice":"caramel-2-female"}'
 
 # 只合成不问答（可带 seed 做「换一稿」）
@@ -290,9 +301,9 @@ cd ~/Projects/caramel-2
 | 水平 | beginner / intermediate / advanced（决定 LLM 用词难度） |
 | **对方音色** | 对方说话用哪个嗓子（默认 caramel-2-female） |
 | **我的音色** | **你的话回放时用哪个嗓子**（默认 caramel-2-male） |
-| 语气 | normal / happy / excited …（**整段模式可选；流式模式固定 normal**） |
+| 语气 | normal / happy / excited …（**两种模式都能选**：upstream 的 `stream()` 把语气写死成 normal，我们另走 `_patches` 把语气接进去，上游文件零改动） |
 | 取样 | 「快 1 take」约快一倍；「干净 4 takes」质量更好 |
-| **模式** | **流式**：对方边生成边出声，首声 ~0.13 s；**整段**：一次性生成，语气可选 |
+| **模式** | **流式**：LLM 逐字出 → 切句 → 逐句合成 → 边生成边出声（端到端首声 ~2.1 s）；**整段**：一次性生成 |
 | 麦克风 | 选具体输入设备；**macOS 会暴露已死的 iPhone 连续互通麦克风，选错就录到静音** |
 | **语速** | 0.70×–1.40× 滑块，**实时生效**（连正在播放的声音一起变），音调不变 |
 | ● 录音 → ■ 停止 | 说完点停止，自动识别 → 应答 → 出声 |
@@ -451,6 +462,97 @@ EOF
 | 麦克风没权限 | macOS 隐私设置 | 系统设置 → 隐私与安全性 → 麦克声 → 允许你的终端 |
 | 录到了但转写是空的 | 说话太轻或离麦太远（安静房间底噪约 -49 dBFS） | 靠近一点说，或把 `--silence` 调小到 2.0；底噪高于 -45 dB 时加 `--asr-model base.en` |
 
+### 3.6 换个大模型 / 分享给别人（provider 配置）
+
+对话台的「应答脑」用的是**文本大模型**，跟语音模型是两回事。语音模型固定是 Caramel-2（本地离线），**文本模型随便换**。
+
+#### 配置文件在哪
+
+| 来源 | 作用 | 适合谁 |
+|---|---|---|
+| `local/config/llm.json` | **首选**：项目内可编辑，换 provider / 模型 / 协议都改这里 | 别人 clone 下来改这个就能用自己的 key |
+| `~/.hermes/config.yaml` | 复用你已有的 Hermes provider 配置（`model.provider` + `providers.*` + `fallback_providers`） | 已经在用 Hermes 的人，零迁移 |
+| 环境变量 | key 放哪儿（`key_env` 指定变量名） | 所有人 |
+
+优先级：`local/config/llm.json` → `~/.hermes/config.yaml` → 惯用环境变量 → 内置预设。
+
+#### 配置文件长什么样
+
+```json
+{
+  "provider": "minimax-cn",
+  "providers": {
+    "minimax-cn": {
+      "base_url": "https://api.minimaxi.com/anthropic",
+      "model": "MiniMax-M3.1-Flash",
+      "key_env": "MINIMAX_CN_API_KEY",
+      "api_mode": "anthropic_messages"
+    },
+    "deepseek": {
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
+      "key_env": "DEEPSEEK_API_KEY",
+      "api_mode": "chat_completions"
+    }
+  },
+  "fallbacks": ["deepseek"]
+}
+```
+
+| 字段 | 意思 |
+|---|---|
+| `provider` | 当前主源的名字 |
+| `base_url` | 服务地址（**只填到 `/v1`**，别填到 `/chat/completions`**） |
+| `model` | 模型名 |
+| `key_env` | key 放在哪个环境变量里；本地免鉴权（Ollama）就留空 |
+| `api_mode` | 协议：`anthropic_messages` 或 `chat_completions` |
+| `extra_body` | 额外参数（如 `{"thinking": {"type": "disabled"}}`） |
+| `disabled` | `true` = 这个源先不用（示例条目默认关着） |
+| `fallbacks` | 主源挂了自动换谁 |
+
+#### 两种协议分别对应谁
+
+| `api_mode` | 长相 | 谁在用 |
+|---|---|---|
+| `anthropic_messages` | `x-api-key` + `/v1/messages`，正文在 `content_block_delta` | MiniMax、Anthropic 官方、TeleAI、不少国产推理服务 |
+| `chat_completions` | `Authorization: Bearer` + `/chat/completions`，正文在 `choices[0].delta.content` | OpenAI、DeepSeek、通义、Kimi、SiliconFlow、OpenRouter、Ollama、LM Studio、vLLM、OneAPI、**LiteLLM 代理** |
+
+> **想用现成的包（LiteLLM）？不用改代码。** LiteLLM 代理暴露的就是 OpenAI 兼容端点，起一个代理 → 把 `base_url` 指过去 + `api_mode: chat_completions` 即可：
+> `litellm --model anthropic/claude-sonnet-4-5 --model openai/gpt-4o-mini`（默认监听 4000 端口）。
+
+#### 三种换法
+
+```bash
+# 1) 改配置文件（推荐，别人拿到就能用）
+vim local/config/llm.json
+
+# 2) 命令行临时换（不动文件）
+.venv/bin/python local/scripts/chat_web.py --llm-provider deepseek --llm-model deepseek-chat
+.venv/bin/python local/scripts/voice-loop.py --llm-provider openai --llm-base-url https://api.openai.com/v1 --llm-api-mode chat_completions --llm-key-env OPENAI_API_KEY
+
+# 3) 只看当前配置（不泄露 key）
+.venv/bin/python local/scripts/llm_client.py            # 列出解析到的 provider
+.venv/bin/python local/scripts/llm_client.py --probe    # 逐个试一遍
+```
+
+#### key 怎么放（安全约定）
+
+**key 永远只放环境变量**，代码与 git 里没有任何密钥字面量：
+
+```bash
+export DEEPSEEK_API_KEY="sk-...."     # 写进 ~/.zshrc 或 ~/.hermes/.env
+```
+
+`local/config/llm.json` 里只写**变量名**（`"key_env": "DEEPSEEK_API_KEY"`）。
+真要在文件里引用，也用引用形式 `"api_key": "$DEEPSEEK_API_KEY"` —— 但**别提交到 git**。
+
+#### 分享给别人：对方要做几步
+
+1. `git clone` → `bash local/scripts/bootstrap.sh`（下权重 + 建 venv + 校验）
+2. `export 自己的KEY=...`（或改 `local/config/llm.json` 里的 `key_env`）
+3. `.venv/bin/python local/scripts/chat_web.py` → 开浏览器就能说话
+
+**不用改任何代码。** 语音部分完全离线；只有「应答脑」需要联网（也可以指向本地 Ollama，做到全离线）。
 ---
 
 ## 4. 故障排查（按症状查）
@@ -503,6 +605,8 @@ bash local/scripts/bootstrap.sh        # 全套重建（最慢但最彻底）
 | `generations/` | 你生成的音频 |
 | `generations/voice_loop/` | 语音对话每一轮的录音和回答 |
 | `local/scripts/voice-loop.py` | **实时语音对话循环**（终端） |
+| `local/scripts/llm_client.py` | **多 provider × 多协议**的 LLM 客户端（换模型看 §3.6） |
+| `local/config/llm.json` | **可编辑的大模型配置**（provider / 模型 / 协议 / 兜底链） |
 | `local/scripts/chat_web.py` | **网页对话台**（扩展 upstream 的 web.py，不改上游任何文件） |
 | `local/scripts/asr.sh` | 单句转文字 |
 | `local/scripts/smoke-test.sh` | 合成冒烟测试 |

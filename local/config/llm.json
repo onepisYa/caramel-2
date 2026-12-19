@@ -1,0 +1,56 @@
+{
+  "_readme": [
+    "改这个文件就能换大模型，别人 clone 下来改这里就能用自己的 key。",
+    "provider：当前主源的名字。providers：可用的源，按顺序当兜底。",
+    "key_env：key 放在哪个环境变量里（key 永远不写进文件）；本地免鉴权就留空。",
+    "api_mode：anthropic_messages（Anthropic 风格）/ chat_completions（OpenAI 风格）。",
+    "chat_completions 兼容 OpenAI / DeepSeek / 通义 / Kimi / SiliconFlow / OpenRouter /",
+    "Ollama / LM Studio / vLLM / OneAPI / LiteLLM 代理等一大票服务。",
+    "示例条目默认 disabled；填好 key 后把 disabled 改成 false 即可启用。"
+  ],
+  "provider": "minimax-cn",
+  "providers": {
+    "minimax-cn": {
+      "base_url": "https://api.minimaxi.com/anthropic",
+      "model": "MiniMax-M3.1-Flash",
+      "key_env": "MINIMAX_CN_API_KEY",
+      "api_mode": "anthropic_messages"
+    },
+    "deepseek-example": {
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
+      "key_env": "DEEPSEEK_API_KEY",
+      "api_mode": "chat_completions",
+      "disabled": true
+    },
+    "openai-example": {
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini",
+      "key_env": "OPENAI_API_KEY",
+      "api_mode": "chat_completions",
+      "disabled": true
+    },
+    "anthropic-example": {
+      "base_url": "https://api.anthropic.com",
+      "model": "claude-sonnet-4-5",
+      "key_env": "ANTHROPIC_API_KEY",
+      "api_mode": "anthropic_messages",
+      "disabled": true
+    },
+    "ollama-example": {
+      "base_url": "http://127.0.0.1:11434/v1",
+      "model": "qwen2.5:7b",
+      "key_env": "",
+      "api_mode": "chat_completions",
+      "disabled": true
+    },
+    "litellm-example": {
+      "base_url": "http://127.0.0.1:4000/v1",
+      "model": "anthropic/claude-sonnet-4-5",
+      "key_env": "LITELLM_MASTER_KEY",
+      "api_mode": "chat_completions",
+      "disabled": true
+    }
+  },
+  "fallbacks": []
+}

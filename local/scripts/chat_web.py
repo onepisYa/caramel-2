@@ -103,6 +103,7 @@ CHAT_PANEL = """
     <label>麦克风 <select id="cDev"><option value="">浏览器默认</option></select></label>
     <label>语速 <input type="range" id="cRate" min="0.7" max="1.4" step="0.05" value="1" style="width:96px">
       <span id="cRateVal">1.00×</span></label>
+    <button type="button" class="link-btn" id="cStopPlay" title="立刻停掉正在播放的一切（实时语音 + 回放）">⏹ 停止播放</button>
   </div>
   <div class="row">
     <button type="button" class="primary" id="cRec">● 录音</button>
@@ -135,6 +136,7 @@ CHAT_PANEL = """
   var rateVal = document.getElementById("cRateVal");
   var activeSources = [];
   var activeAudios = [];
+  var currentTurn = null;
 
   // 上游没有语速参数：模型的词速是固有的。语速只能在**播放层**调（音调不变），
   // 而且可以拖到正在播放的声音上 —— 这就是「实时调整」能做到的最真的一层。
@@ -147,6 +149,13 @@ CHAT_PANEL = """
   if (rateEl) {
     rateEl.addEventListener("input", function () { setRate(parseFloat(rateEl.value)); });
     setRate(1.0);
+  }
+  var stopPlayEl = document.getElementById("cStopPlay");
+  if (stopPlayEl) {
+    stopPlayEl.addEventListener("click", function () {
+      stopAllAudio();
+      status("已停止播放");
+    });
   }
 
   function ensureCtx() {
@@ -181,16 +190,61 @@ CHAT_PANEL = """
     d.appendChild(w); d.appendChild(t); d.appendChild(b); d.appendChild(rb);
     logEl.appendChild(d);
     logEl.scrollTop = logEl.scrollHeight;
-    return { root: d, btn: b, rbtn: rb };
+    return { root: d, btn: b, rbtn: rb, txt: t, url: null, audio: null, last: 0 };
   }
+
+  // 播放控制：
+  //  · 同一时刻只放一段 —— 连点两次不会叠音（第二次变暂停）
+  //  · 120ms 内的重复点击直接忽略（防抖）
+  //  · ⏹ 停止播放：立刻掐掉实时语音（对方说到一半不想听了）
+  function stopAllAudio() {
+    activeAudios.forEach(function (a) { try { a.pause(); a.currentTime = 0; } catch (e) {} });
+    activeAudios = [];
+    var srcs = activeSources;
+    activeSources = [];
+    srcs.forEach(function (s) { try { s.stop(); } catch (e) {} });
+    nextAt = 0;
+    if (currentTurn) {
+      currentTurn.btn.textContent = "▶ 回放";
+      currentTurn.audio = null;
+      currentTurn = null;
+    }
+  }
+
   function setPlay(turn, url) {
+    turn.url = url;
     turn.btn.disabled = false;
-    turn.btn.onclick = function () {
-      var a = new Audio(url);
-      a.playbackRate = rate;
-      activeAudios.push(a);
-      a.play().catch(function () {});
+    turn.btn.textContent = "▶ 回放";
+    turn.btn.onclick = function () { togglePlay(turn); };
+  }
+
+  function togglePlay(turn) {
+    var now = Date.now();
+    if (now - (turn.last || 0) < 120) { return; }    // 防抖：手抖连点不算两次
+    turn.last = now;
+    if (!turn.url) { return; }
+    if (currentTurn === turn && turn.audio) {
+      if (turn.audio.paused) {                       // 暂停 → 继续
+        turn.audio.play().catch(function () {});
+        turn.btn.textContent = "⏸ 暂停";
+      } else {                                        // 正在播 → 暂停
+        turn.audio.pause();
+        turn.btn.textContent = "▶ 继续";
+      }
+      return;
+    }
+    stopAllAudio();                                  // 播新的之前，先把旧的停了
+    var a = new Audio(turn.url);
+    a.playbackRate = rate;
+    turn.audio = a;
+    currentTurn = turn;
+    activeAudios.push(a);
+    a.onended = function () {
+      activeAudios = activeAudios.filter(function (x) { return x !== a; });
+      if (currentTurn === turn) { turn.btn.textContent = "▶ 回放"; currentTurn = null; }
     };
+    a.play().then(function () { turn.btn.textContent = "⏸ 暂停"; })
+            .catch(function () { turn.btn.textContent = "▶ 回放"; });
   }
 
   function scheduleChunk(f32, sr) {
@@ -210,6 +264,12 @@ CHAT_PANEL = """
     };
   }
 
+  function b64bytes(s) {
+    var bin = atob(s);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) { out[i] = bin.charCodeAt(i); }
+    return out;
+  }
   function pushPcm(u8, sr, state) {
     var buf = new Uint8Array(state.rest.length + u8.length);
     buf.set(state.rest, 0);
@@ -223,9 +283,10 @@ CHAT_PANEL = """
   }
 
   function syncMode() {
-    var streaming = modeSel.value === "stream";
-    styleSel.disabled = streaming;
-    styleSel.title = streaming ? "上游 stream() 的语气固定为 normal（整段模式可选语气）" : "";
+    // 流式也能选语气了：我们在自己的 stream_with_style 里把 style 接进 upstream 的 _patches，
+    // upstream 文件仍然零改动。
+    styleSel.disabled = false;
+    styleSel.title = "";
   }
   modeSel.addEventListener("change", syncMode);
 
@@ -282,33 +343,64 @@ CHAT_PANEL = """
     }).then(function (res) {
       if (!res.ok) { throw new Error("HTTP " + res.status); }
       var tr = unb64(res.headers.get("X-Transcript") || "");
-      var rp = unb64(res.headers.get("X-Reply") || "");
       var sr = parseInt(res.headers.get("X-Sample-Rate") || "48000", 10);
-      var pf = res.headers.get("X-Partner-File") || "";
       var tMine = addTurn("我", mine, tr || "…", "me");
-      var tAi = addTurn("对方", partner, rp, "ai");
-      pushHist(tr, rp);
-      tAi.rbtn.disabled = false;
-      tMine.rbtn.disabled = false;
-      tAi.rbtn.onclick = function () { reseed(tAi, rp, partner, payload.style); };
-      tMine.rbtn.onclick = function () { reseed(tMine, tr, mine, payload.style); };
+      var tAi = addTurn("对方", partner, "", "ai");
       nextAt = 0;
       var state = { rest: new Uint8Array(0) };
-      var first = 0;
+      var first = 0, reply = "", fin = null;
       var reader = res.body.getReader();
+      var dec = new TextDecoder();
+      var buf = "";
+      function onEvent(ev, data) {
+        var j = {};
+        try { j = JSON.parse(data); } catch (e) { return; }
+        if (ev === "delta") {
+          reply += j.text || "";
+          tAi.txt.textContent = reply;
+          logEl.scrollTop = logEl.scrollHeight;
+        } else if (ev === "pcm") {
+          if (!first) { first = Date.now(); status("首声 " + (first - t0) + " ms（端到端）"); }
+          pushPcm(b64bytes(j.b64), sr, state);
+        } else if (ev === "final") {
+          fin = j;
+        } else if (ev === "error") {
+          throw new Error(j.message || "服务端错误");
+        }
+      }
       function pump() {
         return reader.read().then(function (r) {
           if (r.done) { return null; }
-          if (!first) { first = Date.now(); status("首声 " + (first - t0) + " ms"); }
-          pushPcm(new Uint8Array(r.value), sr, state);
+          buf += dec.decode(r.value, { stream: true });
+          var idx;
+          while ((idx = buf.indexOf("\n\n")) >= 0) {
+            var block = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            var ev = "", data = "";
+            block.split("\n").forEach(function (ln) {
+              if (ln.indexOf("event:") === 0) { ev = ln.slice(6).trim(); }
+              else if (ln.indexOf("data:") === 0) { data += ln.slice(5).trim(); }
+            });
+            if (ev) { onEvent(ev, data); }
+          }
           return pump();
         });
       }
       return pump().then(function () {
         var total = Date.now() - t0;
-        if (pf) { setPlay(tAi, "/generations/" + pf); }
+        if (fin) {
+          reply = fin.reply || reply;
+          tAi.txt.textContent = fin.display || reply;
+          if (fin.partner_file) { setPlay(tAi, "/generations/" + fin.partner_file); }
+        }
+        if (!reply) { throw new Error("没有拿到回复"); }
+        pushHist(tr, reply);
         speakMine(tr, mine, payload.style, tMine);
-        status("首声 " + (first - t0) + " ms · 全程 " + total + " ms · 每句都可点「回放」");
+        tAi.rbtn.disabled = false;
+        tMine.rbtn.disabled = false;
+        tAi.rbtn.onclick = function () { reseed(tAi, reply, partner, payload.style); };
+        tMine.rbtn.onclick = function () { reseed(tMine, tr, mine, payload.style); };
+        status("首声 " + (first - t0) + " ms（端到端）· 全程 " + total + " ms · 每句都可点「回放」");
       });
     }).catch(function (e) { status("失败：" + e.message); });
   }
@@ -338,6 +430,7 @@ CHAT_PANEL = """
   function sendTurn(base) {
     var c = cfg();
     for (var k in c) { base[k] = c[k]; }
+    stopAllAudio();                    // 新一轮开始前，先停掉上一轮的声音
     if (modeSel.value === "stream") { runStream(base); } else { runWhole(base); }
   }
 
@@ -570,10 +663,10 @@ def speak_cached(server, req: dict) -> dict:
             "elapsed": elapsed, "cached": False, "seed": seed}
 
 
-def _stream_producer(engine, text: str, voice: str, q) -> None:
-    """在 MLX 线程里跑 engine.stream，把音频块塞进队列（HTTP 线程只负责写 socket）。"""
+def _stream_producer(engine, text: str, voice: str, q, style: str = "normal") -> None:
+    """在 MLX 线程里跑流式合成，把音频块塞进队列（HTTP 线程只负责写 socket）。"""
     try:
-        for chunk in engine.stream(text, voice):
+        for chunk in voice_loop.stream_with_style(engine, text, voice, style):
             q.put(chunk)
         q.put(None)
     except Exception as exc:  # noqa: BLE001
@@ -642,8 +735,19 @@ class ChatHandler(upstream_web.Handler):
             err = json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
             self._send(400, "application/json", err)
 
+    def _sse(self, name, data):
+        """写一条 SSE 事件。"""
+        payload = ("event: %s\ndata: %s\n\n" % (name, json.dumps(data, ensure_ascii=False))).encode("utf-8")
+        self.wfile.write(payload)
+        self.wfile.flush()
+
     def _handle_stream(self):
-        """流式模式：识别 + 应答后，把对方的 PCM 音频一块块吐给浏览器，边生成边播。"""
+        """流式模式。
+
+        默认走 **SSE**：LLM 逐 token 出 → 按句切开 → 一句合成完立刻推给浏览器，
+        边生成边出声，字幕同步长出来。
+        客户端带 Accept: application/octet-stream 时走旧协议（整段 LLM + 裸 PCM body）。
+        """
         if not self._from_local_page():
             self._send(403, "application/json", b'{"error":"Use the local page."}')
             return
@@ -656,6 +760,142 @@ class ChatHandler(upstream_web.Handler):
             err = json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
             self._send(400, "application/json", err)
             return
+        if "application/octet-stream" in (self.headers.get("Accept") or ""):
+            self._handle_stream_pcm(req)
+        else:
+            self._handle_stream_sse(req)
+
+    def _handle_stream_sse(self, req):
+        """SSE 流式：识别 → LLM 流式 → 按句合成 → PCM 事件边生成边推。"""
+        t0 = time.perf_counter()
+        audio_b64 = req.get("audio_b64")
+        if audio_b64:
+            wav = decode_audio(audio_b64)
+            try:
+                transcript = voice_loop.transcribe(wav)
+            finally:
+                shutil.rmtree(wav.parent, ignore_errors=True)
+        else:
+            transcript = str(req.get("text") or "").strip()
+        if not transcript:
+            self._send(400, "application/json",
+                       json.dumps({"error": "既没听到内容，也没有文字输入。"}, ensure_ascii=False).encode("utf-8"))
+            return
+        level = req.get("level") or "intermediate"
+        role = req.get("role") or "tutor"
+        hist = []
+        for item in (req.get("history") or [])[-6:]:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                hist.append((str(item[0]), str(item[1])))
+        voice = req.get("partner_voice") or req.get("voice") or VOICES[0]
+        style = req.get("style") or "normal"
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Transcript", base64.b64encode(transcript.encode("utf-8")).decode("ascii"))
+        self.send_header("X-Sample-Rate", str(SAMPLE_RATE))
+        self.end_headers()
+        try:
+            self.wfile.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+        ev_q = queue.Queue()      # ('delta'|'pcm'|'reply'|'error'|'done', 值)
+        sent_q = queue.Queue()    # 一句一句的文本，交给合成线程
+
+        def llm_producer():
+            buf = ""
+            try:
+                for kind, val in voice_loop.llm_reply_stream(transcript, level, role, hist):
+                    if kind == "delta":
+                        ev_q.put(("delta", val))
+                        buf += val
+                        sents, buf = voice_loop.split_incremental(buf)
+                        for s in sents:
+                            sent_q.put(s)
+                    elif kind == "final":
+                        # final 必须 == 已发出的 delta 拼接；只补真正多出来的尾巴，
+                        # 整段重发会导致同一句被合成两遍
+                        if val.startswith(buf):
+                            tail = val[len(buf):]
+                            if tail:
+                                ev_q.put(("delta", tail))
+                                buf += tail
+                                sents, buf = voice_loop.split_incremental(buf)
+                                for s in sents:
+                                    sent_q.put(s)
+                        ev_q.put(("reply", val.strip()))
+                    elif kind == "error":
+                        ev_q.put(("error", val))
+            except Exception as exc:  # noqa: BLE001
+                ev_q.put(("error", "应答脑异常：" + str(exc)))
+            finally:
+                if buf.strip():
+                    sent_q.put(buf.strip())
+                sent_q.put(None)
+
+        def tts_worker():
+            try:
+                while True:
+                    s = sent_q.get()
+                    if s is None:
+                        break
+                    for chunk in voice_loop.stream_with_style(self.server.engine, s, voice, style):
+                        ev_q.put(("pcm", chunk))
+            except Exception as exc:  # noqa: BLE001
+                ev_q.put(("error", "合成失败：" + str(exc)))
+            finally:
+                ev_q.put(("done", None))
+
+        self.server.work.submit(llm_producer)
+        self.server.model.submit(tts_worker)
+
+        pieces, reply = [], ""
+        t_llm_first = t_pcm_first = None
+        try:
+            while True:
+                kind, val = ev_q.get()
+                if kind == "delta":
+                    if t_llm_first is None:
+                        t_llm_first = time.perf_counter()
+                    self._sse("delta", {"text": val})
+                elif kind == "reply":
+                    reply = val
+                elif kind == "pcm":
+                    if t_pcm_first is None:
+                        t_pcm_first = time.perf_counter()
+                    arr = np.asarray(val, dtype=np.float32)
+                    pieces.append(arr)
+                    self._sse("pcm", {"b64": base64.b64encode(arr.tobytes()).decode("ascii")})
+                elif kind == "error":
+                    self._sse("error", {"message": val})
+                elif kind == "done":
+                    break
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        fname = ""
+        if pieces and reply:
+            fname = "chat_%s.wav" % hashlib.sha1(
+                ("%s|%s|%s|stream" % (reply, voice, style)).encode("utf-8")).hexdigest()[:16]
+            try:
+                sf.write(str(OUT_DIR / fname), np.concatenate(pieces), SAMPLE_RATE, subtype="PCM_24")
+            except Exception:  # noqa: BLE001
+                fname = ""
+        self._sse("final", {
+            "transcript": transcript,
+            "reply": reply,
+            "display": voice_loop.strip_pause_tags(reply),
+            "partner_file": fname,
+            "voice": voice,
+            "style": style,
+            "llm_first_ms": int((t_llm_first - t0) * 1000) if t_llm_first else None,
+            "first_audio_ms": int((t_pcm_first - t0) * 1000) if t_pcm_first else None,
+            "total_ms": int((time.perf_counter() - t0) * 1000),
+        })
+
+    def _handle_stream_pcm(self, req):
+        """旧协议：整段 LLM + 裸 PCM body（字幕在响应头）。给脚本化调用用。"""
         try:
             transcript, reply = self.server.work.submit(analyze_turn, req).result()
         except Exception as exc:  # noqa: BLE001
@@ -663,10 +903,11 @@ class ChatHandler(upstream_web.Handler):
             self._send(400, "application/json", err)
             return
         voice = req.get("partner_voice") or req.get("voice") or VOICES[0]
-        key = hashlib.sha1(("%s|%s" % (reply, voice)).encode("utf-8")).hexdigest()[:16]
+        style = req.get("style") or "normal"
+        key = hashlib.sha1(("%s|%s|%s" % (reply, voice, style)).encode("utf-8")).hexdigest()[:16]
         fname = "chat_%s.wav" % key
         q = queue.Queue()
-        self.server.model.submit(_stream_producer, self.server.engine, reply, voice, q)
+        self.server.model.submit(_stream_producer, self.server.engine, reply, voice, q, style)
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("X-Transcript", base64.b64encode(transcript.encode("utf-8")).decode("ascii"))
@@ -708,7 +949,16 @@ class ChatServer(ThreadingHTTPServer):
 def main() -> int:
     ap = argparse.ArgumentParser(description="Caramel-2 实时对话网页（扩展 upstream web.py）")
     ap.add_argument("--port", type=int, default=7860)
+    ap.add_argument("--llm-provider", default="", help="覆盖 LLM provider 名（见 local/config/llm.json）")
+    ap.add_argument("--llm-model", default="", help="覆盖模型名")
+    ap.add_argument("--llm-base-url", default="", help="覆盖 base_url")
+    ap.add_argument("--llm-api-mode", default="",
+                    choices=["", "anthropic_messages", "chat_completions"], help="协议")
+    ap.add_argument("--llm-key-env", default="", help="key 放在哪个环境变量里")
     args = ap.parse_args()
+    voice_loop.LLM_OVERRIDE = {"provider": args.llm_provider, "model": args.llm_model,
+                               "base_url": args.llm_base_url, "api_mode": args.llm_api_mode,
+                               "key_env": args.llm_key_env}
     try:
         server = ChatServer(("127.0.0.1", args.port))
     except OSError as exc:

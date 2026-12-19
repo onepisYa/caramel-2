@@ -5,6 +5,7 @@
 > 版本保存：**自 2026-12-18 19:0x 起由 git 历史承担**（分支 `onepisya-dev-fork`），不再保留 `.bak` 旁挂文件 —— 备份文件是「拉屎」，版本该由版本库管
 > 上游 README 仍是权威功能文档（README.md，英文）；本文件只管**本地怎么跑、怎么维护**。
 > 修订记录：v2.1（16:2x 补 ASR 复核结果 + whisper 模型并发拉取记录 + bootstrap 端到端复跑 + 事故 G/H）→ v2 附录
+> 修订记录：v2.9（19:5x **真·流式对话台**：LLM 走 SSE 逐 token → 按句切 → 逐句合成 → SSE 推 PCM（端到端首声 2.1 s，旧的整段阻塞是 3.5 s）；**语气在流式模式下解锁**（接 upstream 私有 `_patches`，上游文件零改动）；**播放节流 + 暂停/停止**（连点不叠音、⏹ 立刻掐掉实时语音）；**多 provider × 多协议**应答脑（`local/scripts/llm_client.py` + `local/config/llm.json`，认 anthropic_messages 与 chat_completions 两种协议，复用 Hermes provider 配置）；事故 P / Q）
 > 修订记录：v2.8（19:3x 对话台三件套：双方音色 + 每句「▶ 回放」缓存 + 流式 PCM 输出；应答脑多 provider 兜底（事故 O、规则 15）；附作者演示视频拆解结论）
 > 修订记录：v2.7（19:0x **目录收拢**：4 份文档 + 9 个脚本 + 清单全部移入 `local/{docs,scripts}/`；删除 `OPERATIONS-v1.md.bak`（版本交给 git）；脚本路径改用 `SCRIPT_DIR` 自推导）
 > 修订记录：v2.6（18:4x 第三轮回收账 + 对话台证据资产登记 + 第二轮四维复盘落盘 + token 统计口径更正）
@@ -135,6 +136,22 @@ HF 官方 CDN 落点是 us.aws.cdn.hf.co（xet-bridge-us）。实测矩阵：
 
 **根治**：所有变量引用一律用 `${var}` 花括号形式；已用脚本扫描器全量排查（见 §8 规则 9）。
 
+### 2.6 事故 P：SSE 请求漏了 `stream: true`（2026-12-19 10:0x）
+
+**现象**：对话台应答主源报 `empty text`，但直接 curl 同一个端点完全正常。
+**根因**：改成 SSE 解析后，请求体里忘了带 `"stream": true` —— 服务端于是按老规矩返回**整段 JSON**，
+而解析器只认 `data:` 行，于是正文一个字节都读不到，最后报「空文本」（错误信息完全指错方向）。
+**处置**：请求体强制 `stream: true`；同时保留 `Accept: application/octet-stream` 的旧协议分支（脚本化调用不受影响）。
+**教训**：换协议时**先写最小复现**（`curl -N` 看原始流），再改主链路；否则「服务端坏了」和「我请求写错了」分不清。
+
+### 2.7 事故 Q：同一句话被合成两遍（2026-12-19 10:2x）
+
+**现象**：流式对话的音频时长是预期的两倍多，字幕里同一句话出现两遍。
+**根因**：SSE 的 `final` 事件里带的**完整文本**被 `strip()` 过，而客户端累积的 delta 缓冲区没 strip，
+两者对不上 → 补发逻辑判定「不一致」→ **把整段当成增量又发了一遍** → 同一句被合成两次。
+**处置**：`final` 文本不再 strip（保证 == 所有 delta 逐字拼接）；补发逻辑改成只补真正多出来的尾巴。
+**教训**：**增量流与最终值的契约要写死**（`final == 全部 delta 拼接`），否则任何一处 strip/trim 都会引发重复。
+
 ---
 
 ## 3. 脚本体系（全部在本项目内，服务本项目）
@@ -151,6 +168,8 @@ HF 官方 CDN 落点是 us.aws.cdn.hf.co（xet-bridge-us）。实测矩阵：
 | local/scripts/weights-manifest.tsv | **校验清单真源**（自动生成，勿手改） | 由 update-manifest.sh 维护 |
 | local/scripts/voice-loop.py | **实时语音对话循环**（麦克风→ASR→LLM→流式朗读；--auto 免回车） | python local/scripts/voice-loop.py --auto |
 | local/scripts/asr.sh | 单句语音转文字 | bash local/scripts/asr.sh x.wav |
+| local/scripts/chat_web.py | **网页对话台**（继承 upstream web.py 的 Handler 注入面板；SSE 真流式 + 每句回放 + 语气 + 播放控制） | python local/scripts/chat_web.py |
+| local/scripts/llm_client.py | **多 provider × 多协议** LLM 客户端（anthropic_messages / chat_completions） | python local/scripts/llm_client.py --probe |
 
 五个脚本均已过 bash -n 语法检查。
 
@@ -346,6 +365,8 @@ aria2 分片乱序写入，文件呈稀疏状：
 | local/scripts/asr.sh | 脚本 | 单句语音转文字 | 无 |
 | local/scripts/chat_web.py | 脚本 | **网页对话台**（继承 upstream web.py 的 Handler 注入对话面板，不改 upstream 任何文件） | 无 |
 | local/scripts/token-stats.py | 脚本 | 会话 token 统计（口径写在文件头，保证档案里的数字可复现） | 无 |
+| local/scripts/llm_client.py | 脚本 | 多 provider × 多协议的 LLM 客户端（换模型/换协议/换兜底链都靠它） | 无 |
+| local/config/llm.json | 配置 | **可编辑的大模型配置**（provider / 模型 / 协议 / 兜底链 / key 变量名） | 无（换 provider 就改这个文件） |
 | generations/caramel-2-female_20261218_181811.wav | 证据 | upstream `/api/generate` 路径可用（2.88 s 音频 / 2.36 s 合成） | 可重跑 API 复现则可删 |
 | generations/caramel-2-female_20261218_181824.wav | 证据 | 文字模式对话路径（5.28 s 应答） | 同上 |
 | generations/caramel-2-female_20261218_181840.wav | 证据 | 语音模式全链路 ASR→LLM→TTS（7.04 s 应答） | 同上 |
@@ -430,6 +451,10 @@ uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下�
 12. **恢复路径必须端到端跑过一次**：写完 bootstrap.sh 不等于它能用 —— 必须真的执行一次并看到退出码 0（事故 H 就是这么抓到的）。
 13. **子进程环境要清干净**：aria2 会读 curl 风格的 all_proxy 环境变量，本机的 socks5:// 协议会让它抛错（事故 G），故在脚本内 unset。
 15. **应答大脑必须有兜底源**：单一 LLM 端点会限流（事故 O）。`llm_reply` 应从 `~/.hermes/config.yaml` 收集所有「能拿到 key」的 provider，主源优先、失败自动换源；并且**任何失败都要抛干净错误，绝不能把错误文本当台词合成出来**。
+16. **协议适配要覆盖两种线**（事故 P / Q）：只支持一种协议等于「假可配置」 —— 别人换个 provider 就接不上。
+    应答脑必须同时认 Anthropic 风格（`content_block_delta`）与 OpenAI 风格（`choices[0].delta.content`），
+    SSE 请求体必须显式带 `stream: true`；增量流与最终值的契约写死（`final == 全部 delta 拼接`）。
+    配置要**项目内可编辑**（`local/config/llm.json`），别人 clone 下来改一个文件就能用自己的 key，不用改代码、不用碰全局配置。
 14. **优先扩展 upstream，不平行重造**：评估「上游是不是已经能做这事」要读到**端点级**（列它的路由与前端调用），不能只跑个冒烟测试就下结论。缺的那一段用**继承 + 注入**的方式补（如 `local/scripts/chat_web.py` 继承 `web.py` 的 Handler），这样上游的 UI、播放列表、主题与后续修复红利都能直接接上。
 
 ---
@@ -537,3 +562,5 @@ rms 0.141 / p99 0.52 / 削波 0.04%。麦克风自动探测选中内置麦（-45
 | M | 录到 5.9s 但转写为空 | 安静房间底噪约 -49 dBFS 与静音阈值 -45 dB 太贴近，说话一停就切轮 | 阈值/时长参数化（--silence），手册写清底噪关系 | local/docs/RETRO.md §1.D1 |
 | O | 应答脑直接返回 429 限流错误串，甚至被当成台词念出来 | 共享的 `MINIMAX_CN_API_KEY` 触发限流；`llm_reply` 只认一个 provider 且把异常文本当回复 | 应答脑改为**多 provider 兜底**（主源失败自动切备用源，兜底源 token 预算放大到 1500）；失败时抛干净错误，**绝不合成错误串**；并从 `~/.hermes/.env` 补齐缺失的 key | §8 规则 15 |
 | N | `import voice_loop` 报 ModuleNotFoundError | 文件名带连字符（`voice-loop.py`）不是合法 Python 模块名 | 用 `importlib.util.spec_from_file_location` 按路径加载，不改名（免得连带改既有文档与引用） | §6.3 |
+| P | 应答主源报 `empty text`，但 curl 同端点完全正常 | SSE 请求体漏了 `"stream": true`，服务端返回整段 JSON，解析器只认 `data:` 行 | 请求体强制开流式；保留旧协议分支；换协议先写最小复现 | §2.6 |
+| Q | 同一句话被合成两遍，音频时长翻倍 | `final` 文本被 strip 过，与累积的 delta 缓冲对不上 → 整段被当增量重发 | `final` 不 strip；补发只补真正的尾巴；契约写死 | §2.7 |
