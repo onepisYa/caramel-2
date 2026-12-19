@@ -69,7 +69,7 @@ API_MODE_ALIASES = {
 DEFAULT_PROVIDER = {
     "name": "minimax-cn",
     "base_url": "https://api.minimaxi.com/anthropic",
-    "model": "MiniMax-M3.1-Flash",
+    "model": "MiniMax-M3",
     "key_env": "MINIMAX_CN_API_KEY",
     "api_mode": "anthropic_messages",
 }
@@ -520,6 +520,8 @@ def _pi_ai_stream(prov: dict, system: str, messages: list, max_tokens: int, time
         raise RuntimeError("要用 Pi 的引擎需要 node（Pi Coding Agent 自带 node 环境）")
     req = json.dumps({"provider": prov["name"], "model": prov["model"],
                       "system": system, "messages": messages,
+                      "baseUrl": prov.get("base_url") or "",
+                      "apiKey": prov.get("key") or "",
                       "options": {"maxTokens": max_tokens}})
     proc = subprocess.Popen(["node", str(bridge)], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -581,6 +583,44 @@ def reply(prov: dict, system: str, messages: list, max_tokens: int, timeout: int
         if kind == "text":
             parts.append(val)
     return "".join(parts).strip()
+
+
+def model_catalog() -> dict:
+    """给 UI 的模型清单：每个 provider 一组，**组内每个模型**单独标引擎。
+
+    模型目录来自 Pi 的注册表（+ 我们自己的配置覆盖），我们**只读不维护**：
+    用户想加模型，改 Pi 的 models.json 就够了。
+
+    引擎判定跟 resolve() 同一套规则：
+      · provider 来自 Pi、模型也在 Pi 的目录里、Pi 可用 → pi-ai（现成的运行时，零安装）
+      · 否则 → native（我们自己的原生适配器，只认 3 种协议）
+    """
+    groups = []
+    pi_ok = _pi_ai_available()
+    for p in resolve():
+        known = [str(m) for m in (p.get("models") or [])]
+        ids = list(known)
+        if p["model"] not in ids:
+            ids.insert(0, p["model"])
+        items = []
+        for mid in ids:
+            if p.get("backend_explicit"):
+                eng = p.get("backend") or "native"
+            elif p.get("from_pi") and mid in known and pi_ok:
+                eng = "pi-ai"
+            else:
+                eng = "native"
+            items.append({"id": mid, "engine": eng, "default": mid == p["model"]})
+        groups.append({
+            "provider": p["name"],
+            "model": p["model"],
+            "models": items,
+            "api_mode": p["api_mode"],
+            "engine": p.get("backend") or "native",
+            "from_pi": bool(p.get("from_pi")),
+            "has_key": bool(p.get("key")),
+        })
+    return {"groups": groups}
 
 
 def describe(providers: list) -> str:

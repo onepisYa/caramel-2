@@ -88,7 +88,7 @@ import { execSync } from "node:child_process";
 
 const FALLBACK_KEYS = {};
 
-function buildModels(pi) {
+function buildModels(pi, override) {
   const modelsFile = readJson(join(PI_DIR, "models.json"), {});
   const authStore = readJson(join(PI_DIR, "auth.json"), {});
   const authCtx = typeof pi.index.defaultProviderAuthContext === "function"
@@ -101,8 +101,13 @@ function buildModels(pi) {
     const apiName = entry.api || entry.api_mode || "openai-completions";
     const impl = API_IMPLS[apiName];
     if (!impl) { continue; }
-    const key = resolveKey(entry, authStore);
+    let key = resolveKey(entry, authStore);
     FALLBACK_KEYS[pid] = key;
+    // 我们这边的覆盖优先（Pi 管它自己的，这边可以用另一套）
+    if (override && override.provider === pid) {
+      if (override.baseUrl) { entry.baseUrl = override.baseUrl; }
+      if (override.apiKey) { key = override.apiKey; }
+    }
     const list = (entry.models || []).map((m) => {
       const mid = typeof m === "string" ? m : m.id;
       const mm = typeof m === "string" ? {} : m;
@@ -158,7 +163,7 @@ async function main() {
   }
   const req = JSON.parse(await readStdin() || "{}");
   const pi = await loadPiAi();
-  const models = buildModels(pi);
+  const models = buildModels(pi, req);
   const model = models.getModel(req.provider, req.model);
   if (!model) {
     const avail = models.getModels(req.provider).map((m) => m.id);

@@ -37,4 +37,11 @@ bash local/scripts/bootstrap.sh          # 一键重建环境
 node local/scripts/pi_ai_bridge.mjs --check              # 探测 Pi 的 pi-ai 是否可用
 ```
 
+## 换文本模型（对话台）
+
+页面控件行有 **「文本模型」下拉** —— 不用改配置就能换应答脑。目录 = **Pi 的 `~/.pi/agent/models.json`**（只读，我们不维护）
+**合并** `local/config/llm.json`；每项标出引擎（`Pi引擎` = Pi 自带的 pi-ai 发的 / `原生` = 我们的适配器），★ = 当前默认。
+在 UI 选中的 `provider|model` **只覆盖 provider + model**，`base_url`/key/协议仍按该 provider 自己的配置走 ⇒
+**Pi 用它那套、这边可以用另一套**。
+
 详细用法见 `local/docs/MANUAL.md`；过程、事故与维护规则见 `local/docs/OPERATIONS.md`。

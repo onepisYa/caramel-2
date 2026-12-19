@@ -40,6 +40,7 @@ sys.dont_write_bytecode = True  # 不在仓库根留 __pycache__（上游目录�
 sys.path.insert(0, str(PROJ))
 sys.path.insert(0, str(SCRIPTS))
 
+import llm_client  # noqa: E402  多 provider 客户端（模型目录 / 引擎判定）
 import web as upstream_web  # noqa: E402  upstream 自己的网页实现
 from caramel import OUT_DIR, SAMPLE_RATE, STYLES, VOICES, CaramelEngine  # noqa: E402
 
@@ -55,7 +56,9 @@ MAX_AUDIO_SEC = 60
 
 
 # ---------------------------------------------------------------- 浏览器面板
-CHAT_PANEL = """
+# 必须是 raw 字符串：面板里的 JS 自带 \n 转义（非 raw 会被 Python 先吃掉，
+# 浏览器里就成了「字符串里换行」= 整段脚本语法错误 ⇒ 面板全哑）。
+CHAT_PANEL = r"""
 <style>
 #chat{border:1px solid var(--fg,#888);border-radius:10px;padding:12px 14px;margin:0 0 18px;}
 #chat h2{margin:.1em 0 .6em;font-size:1.05em;}
@@ -101,6 +104,7 @@ CHAT_PANEL = """
       <option value="whole">整段（语气可选）</option>
     </select></label>
     <label>麦克风 <select id="cDev"><option value="">浏览器默认</option></select></label>
+    <label>文本模型 <select id="cModel" title="当应答脑的大模型（目录 = Pi 的 models.json + 本项目覆盖配置；★ = 当前默认）"></select></label>
     <label>语速 <input type="range" id="cRate" min="0.7" max="1.4" step="0.05" value="1" style="width:96px">
       <span id="cRateVal">1.00×</span></label>
     <button type="button" class="link-btn" id="cStopPlay" title="立刻停掉正在播放的一切（实时语音 + 回放）">⏹ 停止播放</button>
@@ -127,6 +131,7 @@ CHAT_PANEL = """
   var mineSel = document.getElementById("cMine");
   var styleSel = document.getElementById("cStyle");
   var modeSel = document.getElementById("cMode");
+  var modelSel = document.getElementById("cModel");
   var hist = [];
   var mr = null, chunks = [], stream = null;
   var actx = null;
@@ -312,6 +317,7 @@ CHAT_PANEL = """
       level: document.getElementById("cLevel").value,
       role: document.getElementById("cRole").value,
       best_of: parseInt(document.getElementById("cBest").value, 10),
+      model_pick: modelSel ? modelSel.value : "",
       history: hist
     };
   }
@@ -400,7 +406,10 @@ CHAT_PANEL = """
         tMine.rbtn.disabled = false;
         tAi.rbtn.onclick = function () { reseed(tAi, reply, partner, payload.style); };
         tMine.rbtn.onclick = function () { reseed(tMine, tr, mine, payload.style); };
-        status("首声 " + (first - t0) + " ms（端到端）· 全程 " + total + " ms · 每句都可点「回放」");
+        var who = (fin && fin.llm) ? (fin.llm.provider + "/" + fin.llm.model + " · " +
+                    (fin.llm.engine === "pi-ai" ? "Pi引擎" : "原生")) : "";
+        status("首声 " + (first - t0) + " ms（端到端）· 全程 " + total + " ms" +
+               (who ? " · " + who : "") + " · 每句都可点「回放」");
       });
     }).catch(function (e) { status("失败：" + e.message); });
   }
@@ -446,6 +455,50 @@ CHAT_PANEL = """
     if (cfgd.voices.indexOf("caramel-2-male") >= 0) { mineSel.value = "caramel-2-male"; }
     if (cfgd.styles.indexOf("normal") >= 0) { styleSel.value = "normal"; }
   }).catch(function () {});
+
+  // 模型选择器：目录来自服务端 /api/models（= Pi 的注册表 + 本项目的覆盖配置）。
+  // 只读不改 —— 想加模型改 Pi 的 models.json，刷新页面就能看到。
+  function fillModels(data) {
+    if (!modelSel) { return; }
+    var saved = "";
+    try { saved = localStorage.getItem("caramel.chat.model") || ""; } catch (e) {}
+    modelSel.innerHTML = "";
+    var groups = (data && data.groups) || [];
+    var defVal = "";
+    groups.forEach(function (g) {
+      var og = document.createElement("optgroup");
+      og.label = g.provider + (g.from_pi ? " · Pi" : "");
+      (g.models || []).forEach(function (m) {
+        var o = document.createElement("option");
+        o.value = g.provider + "|" + m.id;
+        o.textContent = m.id + (m.default ? " ★" : "") + (m.engine === "pi-ai" ? " · Pi引擎" : " · 原生");
+        og.appendChild(o);
+        // 第一组里的 ★ = 全局默认（groups 的顺序 = provider 的优先级顺序）
+        if (m.default && !defVal) { defVal = o.value; }
+      });
+      modelSel.appendChild(og);
+    });
+    if (!modelSel.options.length) {
+      var o0 = document.createElement("option");
+      o0.value = ""; o0.textContent = "默认（用配置里的）";
+      modelSel.appendChild(o0);
+    }
+    // 注意：select 一旦有 option，浏览器会自动选中第一个 —— 所以必须显式覆盖，
+    // 不能靠「value 为空」来判断（那会把 ★ 默认项跳过去）。
+    var want = saved || defVal;
+    if (want) { modelSel.value = want; }
+    if (!modelSel.value && modelSel.options.length) { modelSel.selectedIndex = 0; }
+    try { localStorage.setItem("caramel.chat.model", modelSel.value); } catch (e) {}
+  }
+  if (modelSel) {
+    modelSel.addEventListener("change", function () {
+      try { localStorage.setItem("caramel.chat.model", modelSel.value); } catch (e) {}
+      status("文本模型：" + modelSel.value.replace("|", " / "));
+    });
+  }
+  fetch("/api/models").then(function (r) { return r.json(); }).then(fillModels).catch(function () {
+    if (modelSel) { modelSel.innerHTML = "<option value=''>默认（用配置里的）</option>"; }
+  });
 
   function fillDevices() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) { return; }
@@ -537,6 +590,33 @@ def decode_audio(b64: str, max_sec: int = MAX_AUDIO_SEC) -> Path:
     return wav
 
 
+def model_override(pick: str) -> dict:
+    """把 UI 传来的 'provider|model' 转成 llm_client.resolve() 的覆盖参数。
+
+    只覆盖 provider / model —— base_url、key、协议仍按该 provider 自己的配置走：
+    Pi 的注册表优先，我们的 local/config/llm.json 可以压过它 ⇒ 这边能用另一套。
+    """
+    pick = (pick or "").strip()
+    if not pick:
+        return {}
+    if "|" not in pick:
+        raise ValueError("模型选择格式不对，应为 provider|model。")
+    prov, model = (x.strip() for x in pick.split("|", 1))
+    if not prov or not model:
+        raise ValueError("模型选择格式不对，应为 provider|model。")
+    try:
+        groups = llm_client.model_catalog().get("groups") or []
+    except Exception:  # noqa: BLE001
+        groups = []
+    if groups:
+        known = {g["provider"]: [m["id"] for m in g.get("models") or []] for g in groups}
+        if prov not in known:
+            raise ValueError("没有这个模型源：%s（可选：%s）" % (prov, "、".join(sorted(known))))
+        if model not in known[prov]:
+            raise ValueError("%s 里没有模型 %s（可选：%s）" % (prov, model, "、".join(known[prov])))
+    return {"provider": prov, "model": model}
+
+
 def analyze_turn(req: dict) -> tuple:
     """一轮对话的前半段：识别 + 应答（不含合成）。返回 (transcript, reply)。"""
     audio_b64 = req.get("audio_b64")
@@ -556,7 +636,8 @@ def analyze_turn(req: dict) -> tuple:
     for item in (req.get("history") or [])[-6:]:
         if isinstance(item, (list, tuple)) and len(item) == 2:
             hist.append((str(item[0]), str(item[1])))
-    reply = voice_loop.llm_reply(transcript, level, role, hist)
+    reply = voice_loop.llm_reply(transcript, level, role, hist,
+                                 override=model_override(req.get("model_pick")))
     if reply.startswith("LLM brain"):
         # 大脑不可用（如限流 429）时不要把错误串当台词合成出来
         raise ValueError("应答大脑暂时不可用：" + reply.replace("LLM brain", "").strip(" :"))
@@ -585,6 +666,7 @@ def chat_pipeline(server, req: dict) -> dict:
         "tts_elapsed": elapsed,
         "total": round(time.perf_counter() - t0, 2),
         "partner_voice": voice,
+        "model_pick": req.get("model_pick") or "",
     }
 
 
@@ -681,6 +763,13 @@ class ChatHandler(upstream_web.Handler):
             self._send(200, "text/html; charset=utf-8", build_page().encode("utf-8"))
         elif self.path == "/api/config":
             body = json.dumps({"voices": list(VOICES), "styles": list(STYLES.keys())}).encode("utf-8")
+            self._send(200, "application/json", body)
+        elif self.path == "/api/models":
+            try:
+                cat = llm_client.model_catalog()
+            except Exception as exc:  # noqa: BLE001
+                cat = {"groups": [], "error": str(exc)}
+            body = json.dumps(cat, ensure_ascii=False).encode("utf-8")
             self._send(200, "application/json", body)
         elif self.path == "/api/devices":
             items = []
@@ -789,6 +878,12 @@ class ChatHandler(upstream_web.Handler):
                 hist.append((str(item[0]), str(item[1])))
         voice = req.get("partner_voice") or req.get("voice") or VOICES[0]
         style = req.get("style") or "normal"
+        try:
+            override = model_override(req.get("model_pick"))
+        except ValueError as exc:
+            self._send(400, "application/json",
+                       json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+            return
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -807,8 +902,11 @@ class ChatHandler(upstream_web.Handler):
         def llm_producer():
             buf = ""
             try:
-                for kind, val in voice_loop.llm_reply_stream(transcript, level, role, hist):
-                    if kind == "delta":
+                for kind, val in voice_loop.llm_reply_stream(transcript, level, role, hist,
+                                                              override=override):
+                    if kind == "meta":
+                        ev_q.put(("meta", val))
+                    elif kind == "delta":
                         ev_q.put(("delta", val))
                         buf += val
                         sents, buf = voice_loop.split_incremental(buf)
@@ -851,7 +949,7 @@ class ChatHandler(upstream_web.Handler):
         self.server.work.submit(llm_producer)
         self.server.model.submit(tts_worker)
 
-        pieces, reply = [], ""
+        pieces, reply, meta = [], "", {}
         t_llm_first = t_pcm_first = None
         try:
             while True:
@@ -860,6 +958,8 @@ class ChatHandler(upstream_web.Handler):
                     if t_llm_first is None:
                         t_llm_first = time.perf_counter()
                     self._sse("delta", {"text": val})
+                elif kind == "meta":
+                    meta = val or {}
                 elif kind == "reply":
                     reply = val
                 elif kind == "pcm":
@@ -889,6 +989,7 @@ class ChatHandler(upstream_web.Handler):
             "partner_file": fname,
             "voice": voice,
             "style": style,
+            "llm": meta,
             "llm_first_ms": int((t_llm_first - t0) * 1000) if t_llm_first else None,
             "first_audio_ms": int((t_pcm_first - t0) * 1000) if t_pcm_first else None,
             "total_ms": int((time.perf_counter() - t0) * 1000),

@@ -466,6 +466,21 @@ EOF
 
 对话台的「应答脑」用的是**文本大模型**，跟语音模型是两回事。语音模型固定是 Caramel-2（本地离线），**文本模型随便换**。
 
+#### 页面上的「文本模型」下拉（模型选择器）
+
+对话台控件行里有一个 **「文本模型」** 下拉 —— **不用改任何配置文件就能换应答脑**。
+
+| 界面上看到 | 含义 |
+|---|---|
+| `MiniMax-M3 ★ · Pi引擎` | 模型名；**★** = 当前配置的默认模型；**引擎**：`Pi引擎` = 请求由 **Pi 自带的 pi-ai** 发出去，`原生` = 我们自己的适配器 |
+| 分组标题 `minimax-cn · Pi` | provider 名；带 `· Pi` = 来自 Pi 的注册表 `~/.pi/agent/models.json` |
+
+- **目录 = Pi 的 `models.json` + `local/config/llm.json` 合并**的结果。我们**只读 Pi 的配置、不维护它** —— 想加模型（比如 M3.1-Flash）自己改 Pi 的 `models.json`，刷新页面就能看到。
+- 选中的项**会被记住**（浏览器 localStorage），下次打开还是它；首次打开选中带 ★ 的那个。
+- 切换只覆盖 **provider + model**；`base_url` / key / 协议仍按该 provider 自己的配置走 ⇒ **Pi 用它那套、这边可以用另一套**（`local/config/llm.json` 压过 Pi 的同名字段）。
+- 每轮回复后状态栏会写明**这次是谁在答**（`provider/model · 引擎`），一眼可验。
+- 命令行等价物：`--llm-provider step --llm-model step-5`（对所有轮次生效）。
+
 #### 配置文件在哪
 
 | 来源 | 作用 | 适合谁 |
@@ -487,7 +502,7 @@ EOF
   "providers": {
     "minimax-cn": {
       "base_url": "https://api.minimaxi.com/anthropic",
-      "model": "MiniMax-M3.1-Flash",
+      "model": "MiniMax-M3",
       "key_env": "MINIMAX_CN_API_KEY",
       "api_mode": "anthropic_messages"
     },
@@ -555,7 +570,7 @@ EOF
 - LiteLLM 是重依赖（拖 openai / tiktoken / pydantic 一串），且 2026 年有过两次被投毒的 PyPI 发布；这个项目的卖点是「clone → 下模型 → 直接跑」，多一个重依赖就多一道坎。所以做成**可选后端**：想要的人自己装。
 - 我们的原生适配器只有约 80 行、**只依赖标准库** —— 对一个「本地语音聊天面板」来说，**少一个依赖就少一个供应链面**。
 
-**现在能用的 provider（实测）**：本机已解析出 `minimax-cn`（MiniMax-M3.1-Flash / M4 / M3 / M2.7 等 4 个模型）、`teleai`（Xing4.1-Preview 等 3 个）、`step`（step-5，OpenAI 兼容）—— 三个源全部实测返回正常文本。
+**现在能用的 provider（实测）**：本机已解析出 `minimax-cn`（M4 / M3 / M2.7 / M2.7-highspeed 共 4 个模型，默认 M3）、`teleai`（Xing4.1-Preview 等 3 个）、`step`（step-5，OpenAI 兼容）—— 三个源全部实测返回正常文本，且在页面上可逐个切换（2026-12-19 实测：M3 1.59 s 首声、M4 1.96 s、step-5 1.79 s、teleai 1.58 s）。
 
 #### 三种换法
 

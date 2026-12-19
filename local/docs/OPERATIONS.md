@@ -5,6 +5,7 @@
 > 版本保存：**自 2026-12-18 19:0x 起由 git 历史承担**（分支 `onepisya-dev-fork`），不再保留 `.bak` 旁挂文件 —— 备份文件是「拉屎」，版本该由版本库管
 > 上游 README 仍是权威功能文档（README.md，英文）；本文件只管**本地怎么跑、怎么维护**。
 > 修订记录：v2.1（16:2x 补 ASR 复核结果 + whisper 模型并发拉取记录 + bootstrap 端到端复跑 + 事故 G/H）→ v2 附录
+> 修订记录：v3.2（19:5x **页面上加「文本模型」下拉**（模型选择器）：`GET /api/models` 返回合并后的模型清单（每个模型单独标引擎：Pi引擎 / 原生）；前端按 provider 分组、标 ★ = 当前默认、localStorage 记住选择；请求带 `model_pick=provider|model`，**只覆盖 provider + model**（base_url/key/协议仍按该 provider 自己的配置走 ⇒ 这边可以用另一套，Pi 那套不受影响）；默认模型改 `MiniMax-M3`（在 Pi 目录里 ⇒ 默认走 pi-ai 引擎、零环境变量）；**事故 R**（对话台 JS 因 Python 非 raw 字符串整体哑掉，curl 测不出来）；规则 20 / 21）
 > 修订记录：v3.1（19:5x **文本引擎外包给 Pi**：新增 `local/scripts/pi_ai_bridge.mjs`（Node 侧车，直接 import **Pi 自带的 pi-ai**；key/URL/协议/重试全归 Pi 管）；判定自动：provider 来自 Pi 注册表且模型在 Pi 目录里 → 走 pi-ai，否则走原生适配器（零依赖兜底）；node 启动+导入 pi-ai 实测仅 37–61 ms；规则 19）
 > 修订记录：v3.0（19:4x **复用 Pi Coding Agent 的 provider 注册表**：`~/.pi/agent/models.json` / `settings.json` / `auth.json` 自动读取，Pi 支持的模型零配置可用（含 `!命令` 取 key）；协议扩到三种（加 OpenAI Responses）；LiteLLM 做成**可选后端**（import 保护，没装不影响）；Ollama 本地模型仓库路径打通；规则 17）
 > 修订记录：v2.9（19:5x **真·流式对话台**：LLM 走 SSE 逐 token → 按句切 → 逐句合成 → SSE 推 PCM（端到端首声 2.1 s，旧的整段阻塞是 3.5 s）；**语气在流式模式下解锁**（接 upstream 私有 `_patches`，上游文件零改动）；**播放节流 + 暂停/停止**（连点不叠音、⏹ 立刻掐掉实时语音）；**多 provider × 多协议**应答脑（`local/scripts/llm_client.py` + `local/config/llm.json`，认 anthropic_messages 与 chat_completions 两种协议，复用 Hermes provider 配置）；事故 P / Q）
@@ -153,6 +154,14 @@ HF 官方 CDN 落点是 us.aws.cdn.hf.co（xet-bridge-us）。实测矩阵：
 两者对不上 → 补发逻辑判定「不一致」→ **把整段当成增量又发了一遍** → 同一句被合成两次。
 **处置**：`final` 文本不再 strip（保证 == 所有 delta 逐字拼接）；补发逻辑改成只补真正多出来的尾巴。
 **教训**：**增量流与最终值的契约要写死**（`final == 全部 delta 拼接`），否则任何一处 strip/trim 都会引发重复。
+
+### 2.8 事故 R：对话台 JS 被 Python 先吃掉转义 ⇒ 整个面板哑掉（2026-12-19 19:4x）
+
+**现象**：对话台在浏览器里**完全不工作**（按钮没反应、模型下拉空的），但服务端一切正常 —— `curl` 测 SSE、流式、模型切换**全绿**。
+**根因**：`CHAT_PANEL` 是**普通**三引号字符串，JS 里的 `"\n\n"` 被 **Python 先解释成真换行** ⇒ 浏览器拿到的是「字符串中间换行」⇒ **整段脚本语法错误** ⇒ 面板一行代码都没执行。
+（引入于 fb361b6「真·流式」那一次提交 —— 当时只用 curl 验，没在浏览器里跑过。）
+**处置**：`CHAT_PANEL = r`"""`（raw 字符串）；新增**浏览器级验收**：用无头 Chrome `--dump-dom` 检查各下拉是否被填充 + `node --check` 校验页内脚本语法。
+**教训**：**后端绿 ≠ 前端活**。凡是「JS 嵌在 Python 字符串里」的产物，必须 (1) 语法过 `node --check`，(2) 在真实浏览器引擎里跑一次交互 —— 只用 curl 验后端会整块漏掉前端。
 
 ---
 
@@ -402,6 +411,9 @@ aria2 分片乱序写入，文件呈稀疏状：
 | brew install aria2（aria2 1.37.0） | 已装 | brew uninstall aria2（仅当确认不再用并发下载） |
 | mihomo 代理配置 | **未改动** | — |
 | uv 缓存中的 whisper / torch（ASR 复核用，uvx 临时环境） | 已缓存于 ~/.cache | uv cache clean（可选） |
+| `~/.hermes/scripts/verifiers/oneoff-2026-12-19/`（浏览器级验收探针 4 个：sse-model-pick-probe.py / browser-turn-probe.mjs / browser-reset-probe.mjs / cdp-eval.mjs） | 已落盘 | 模型选择器退役时整目录删（README 里已写删除条件） |
+| `~/.hermes/logs/caramel-7860.log` + `.pid`（7860 服务日志与 PID） | 运行中 | 随服务停；服务不占端口时可直接删 |
+| 无头 Chrome 验收实例（`--remote-debugging-port=9333` + 独立 user-data-dir） | 用完即停 | 杀进程 + 删 `~/.hermes/logs/chrome-cdp-9333` |
 
 ### 7.4 会话结束时的环境回收（2026-12-18 17:0x）
 
@@ -465,6 +477,14 @@ uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下�
 19. **能外包就别重写**：文本模型这块已有成熟实现（Pi 的 `pi-ai`，20+ provider、MIT 许可），
     我们的做法是**直接 import Pi 自己安装目录里那份**（零安装、零 npm），只在 Pi 缺席时退回自研适配器。
     判断口径：先问「现成实现能不能直接用」，再问「要不要做成可选路径」。
+20. **模型目录归 Pi 管，我们只读；要覆盖就显式覆盖**（模型选择器）：
+    目录来源 = Pi 的 `models.json` + 项目 `local/config/llm.json` **合并**，我们**不维护 Pi 的注册表**（用户想加模型自己改 Pi，刷新即见）。
+    页面上按 provider 分组列出，**每个模型单独标引擎**（Pi引擎 = Pi 的 pi-ai 发的；原生 = 我们的适配器）—— 引擎是「逐模型」属性，不是「逐 provider」属性。
+    用户在 UI 选中的 `provider|model` **只覆盖 provider + model**；`base_url` / key / 协议仍按该 provider 自己的配置走 ⇒ **Pi 用它那套、这边可以用另一套**，两边互不干扰。
+    目录是**每次请求现取**的（不缓存）：用户刚改完 Pi 的配置，刷新页面就能用。
+21. **前端产物必须过浏览器这一关**（事故 R）：凡是「代码嵌进字符串」的前端（JS 写在 Python 字符串里），
+    交付前必须两件事：`node --check` 校验页内每段脚本的语法 + 用真实浏览器引擎跑一次交互（下拉被填充 / 点发送能拿到回复）。
+    只用 curl 验后端**会整块漏掉前端**——本项目因此漏检过整整一轮（fb361b6 起面板全哑）。
 14. **优先扩展 upstream，不平行重造**：评估「上游是不是已经能做这事」要读到**端点级**（列它的路由与前端调用），不能只跑个冒烟测试就下结论。缺的那一段用**继承 + 注入**的方式补（如 `local/scripts/chat_web.py` 继承 `web.py` 的 Handler），这样上游的 UI、播放列表、主题与后续修复红利都能直接接上。
 
 ---

@@ -298,14 +298,14 @@ def split_incremental(buf: str, max_chars: int = 220) -> tuple:
     return out, buf
 
 
-def _llm_candidates() -> list:
+def _llm_candidates(override: dict | None = None) -> list:
     """列出可用的 LLM 源（主源优先，其余按配置顺序兜底）。
 
     解析规则见 local/scripts/llm_client.py 的 resolve()：
     项目内 local/config/llm.json → ~/.hermes/config.yaml → 惯用环境变量 → 内置预设。
     """
     _load_env_file()
-    provs = llm_client.resolve(LLM_OVERRIDE)
+    provs = llm_client.resolve({**LLM_OVERRIDE, **(override or {})})
     if _flag_off(ENV_THINKING):
         for p in provs:
             p.setdefault("extra_body", {}).setdefault("thinking", {"type": "disabled"})
@@ -344,8 +344,9 @@ def _llm_prompt(text: str, level: str, role: str, history: list) -> tuple:
     return system, msgs
 
 
-def llm_reply_stream(text: str, level: str, role: str, history: list):
+def llm_reply_stream(text: str, level: str, role: str, history: list, override: dict | None = None):
     """流式应答脑。产出：
+         ('meta', {provider, model, engine})  谁在答（第一个字出来时发一次）
          ('delta', 片段)  正文增量（思考块已剔除，只留要说出口的部分）
          ('final', 全文)  结束（== 所有 delta 拼起来）
          ('error', 说明)  所有源都失败
@@ -353,7 +354,7 @@ def llm_reply_stream(text: str, level: str, role: str, history: list):
     import http.client
     import urllib.error
 
-    cands = _llm_candidates()
+    cands = _llm_candidates(override)
     if not cands:
         yield ("error", "LLM brain: 没有可用的大模型源"
                         "（检查 local/config/llm.json，或设好 key 的环境变量）。")
@@ -363,11 +364,17 @@ def llm_reply_stream(text: str, level: str, role: str, history: list):
     for cand in cands:
         acc = []
         stop = None
+        told = False
         try:
             for kind, val in llm_client.stream(cand, system, msgs,
                                                cand.get("max_tokens") or 800, LLM_TIMEOUT):
                 if kind == "text":
                     if val:
+                        if not told:
+                            # 第一个字出来 = 这个源真的在答 ⇒ 告诉前端「是谁在答」
+                            told = True
+                            yield ("meta", {"provider": cand["name"], "model": cand["model"],
+                                            "engine": cand.get("backend") or "native"})
                         acc.append(val)
                         yield ("delta", val)
                 elif kind == "done":
@@ -390,10 +397,10 @@ def llm_reply_stream(text: str, level: str, role: str, history: list):
     yield ("error", "LLM brain failed: " + " | ".join(errors))
 
 
-def llm_reply(text: str, level: str, role: str, history: list) -> str:
+def llm_reply(text: str, level: str, role: str, history: list, override: dict | None = None) -> str:
     """阻塞式应答（保留旧的调用方式），内部走同一条 SSE 链路。"""
     parts, err = [], ""
-    for kind, val in llm_reply_stream(text, level, role, history):
+    for kind, val in llm_reply_stream(text, level, role, history, override):
         if kind == "delta":
             parts.append(val)
         elif kind == "final":

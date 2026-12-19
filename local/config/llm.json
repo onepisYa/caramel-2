@@ -12,13 +12,15 @@
     "引擎自动判定：provider 来自 Pi 的注册表、且该模型在 Pi 的目录里 → 用 Pi 自带的 pi-ai",
     "（key/URL/协议/重试全外包给 Pi，零环境变量）；否则用我们的原生适配器（零依赖兜底）。",
     "删掉下面那行 provider，就会用 Pi 的 settings.json 里的 defaultProvider/defaultModel。",
+    "对话台 UI 上的「文本模型」下拉 = 下面这份配置 + Pi 的 models.json 合并出来的清单；",
+    "  下拉里选哪个，就覆盖 provider/model（base_url/key/协议仍按该 provider 的配置走）。",
     "示例条目默认 disabled；填好 key 后把 disabled 改成 false 即可启用。"
   ],
   "provider": "minimax-cn",
   "providers": {
     "minimax-cn": {
       "base_url": "https://api.minimaxi.com/anthropic",
-      "model": "MiniMax-M3.1-Flash",
+      "model": "MiniMax-M3",
       "key_env": "MINIMAX_CN_API_KEY",
       "api_mode": "anthropic_messages"
     },
