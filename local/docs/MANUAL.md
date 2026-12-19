@@ -524,6 +524,23 @@ EOF
 > **想用现成的包（LiteLLM）？不用改代码。** LiteLLM 代理暴露的就是 OpenAI 兼容端点，起一个代理 → 把 `base_url` 指过去 + `api_mode: chat_completions` 即可：
 > `litellm --model anthropic/claude-sonnet-4-5 --model openai/gpt-4o-mini`（默认监听 4000 端口）。
 
+#### 三种引擎：Pi（外包） / 原生适配器 / LiteLLM
+
+| backend | 什么时候用 | 依赖 | key 由谁管 |
+|---|---|---|---|
+| `pi-ai`（**自动首选**） | provider 来自 Pi 的注册表、且该模型在 Pi 的目录里 | Node ≥ 22.19（Pi 自带环境）+ **Pi 自带的 pi-ai**（零安装，直接用 Pi 那份） | **Pi**（models.json 字面量 / `!命令` / auth.json） |
+| `native`（自动兜底） | Pi 里没这个模型、或机器上没装 Pi | **零依赖**（只用标准库） | 我们的配置（`key_env` 环境变量） |
+| `litellm`（可选） | 想用 LiteLLM 的 100+ provider 目录 | `pip install litellm` | LiteLLM / 我们 |
+
+判定是**自动的**，不用配：
+
+- provider 来自 `~/.pi/agent/models.json` **且** 该模型在 Pi 的目录里 **且** node + pi-ai 可用 → 走 `pi-ai`（**完全外包给 Pi**：key、URL、协议、重试全归 Pi 管）
+- 否则 → 走 `native`（保证没装 Pi / 没装 Node 的人也能跑）
+
+**想「一个环境变量都不要」**：把 `local/config/llm.json` 里的 `"provider"` 那一行**删掉**，
+就会用 Pi 的 `settings.json` 里的 `defaultProvider` / `defaultModel`，key 由 Pi 自己管。
+也可以直接在命令行指定：`--llm-provider step --llm-model step-5`。
+
 #### 现成的包 & 本地模型仓库（「巨人肩膀」我们怎么用）
 
 | 现成物 | 是什么 | 我们怎么用 |

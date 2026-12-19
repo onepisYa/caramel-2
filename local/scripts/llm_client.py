@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -75,6 +76,24 @@ DEFAULT_PROVIDER = {
 
 _ENV_REF = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$")
 _KEY_CACHE = {}
+_PI_AI_CACHE = {}
+
+
+def _pi_ai_available() -> bool:
+    """Pi 自带的 pi-ai 能不能用（Node 在 + pi-ai 找得到）。探测一次就缓存。"""
+    if "pi_ai_available" in _PI_AI_CACHE:
+        return _PI_AI_CACHE["pi_ai_available"]
+    ok = False
+    bridge = Path(__file__).resolve().parent / "pi_ai_bridge.mjs"
+    if bridge.exists() and shutil.which("node"):
+        try:
+            r = subprocess.run(["node", str(bridge), "--check"], capture_output=True,
+                               text=True, timeout=20)
+            ok = r.returncode == 0 and '"ok":true' in (r.stdout or "")
+        except Exception:  # noqa: BLE001
+            ok = False
+    _PI_AI_CACHE["pi_ai_available"] = ok
+    return ok
 
 
 def _load_env_file() -> None:
@@ -232,7 +251,8 @@ def _norm(prov: dict, name: str, primary: bool, pi_auth: dict | None = None) -> 
         "extra_body": dict(prov.get("extra_body") or {}),
         "headers": dict(prov.get("headers") or {}),
         "auth_header": prov.get("auth_header", True),
-        "backend": (prov.get("backend") or "native").strip().lower(),
+        "backend": (prov.get("backend") or "").strip().lower(),
+        "backend_explicit": bool(prov.get("backend")),
         "auth": prov.get("auth") or ("x-api-key" if mode == "anthropic_messages" else "bearer"),
         "token_param": prov.get("token_param") or (
             "max_output_tokens" if mode == "openai_responses" else "max_tokens"),
@@ -255,6 +275,7 @@ def resolve(overrides: dict | None = None) -> list:
     raw = {}          # name -> provider dict
     order = []
     pi_auth = pi.get("auth") or {}
+    from_pi = set()  # 来自 Pi 注册表的 provider（可用 Pi 的引擎）
 
     def put(name, pcfg):
         if not name:
@@ -284,6 +305,7 @@ def resolve(overrides: dict | None = None) -> list:
     # 2) Pi（Pi 的 schema 与项目配置同构，字段名 baseUrl/api/apiKey 都认）
     for pname, pcfg in (pi.get("providers") or {}).items():
         put(pname, pcfg)
+        from_pi.add(pname)
     for pname in pi_auth:
         put(pname, {"api_key": ""})        # 占位，保证 auth.json 里的 provider 也进链
 
@@ -328,6 +350,13 @@ def resolve(overrides: dict | None = None) -> list:
         prov = _norm(raw.get(nm) or {}, nm, i == 0, pi_auth)
         if not prov["base_url"] or not prov["model"]:
             continue
+        prov["from_pi"] = nm in from_pi
+        # 外包给 Pi 的引擎：provider 来自 Pi、且这个模型在 Pi 的目录里、且 Pi 可用
+        if not prov.get("backend_explicit"):
+            if prov["from_pi"] and prov["model"] in (prov.get("models") or []) and _pi_ai_available():
+                prov["backend"] = "pi-ai"
+            else:
+                prov["backend"] = "native"
         out.append(prov)
 
     if not out:
@@ -477,6 +506,58 @@ def _litellm_stream(prov: dict, system: str, messages: list, max_tokens: int, ti
     yield ("done", {"stop_reason": None})
 
 
+def _pi_ai_stream(prov: dict, system: str, messages: list, max_tokens: int, timeout: int):
+    """用 **Pi 自带的 pi-ai** 做引擎（Node 侧车）。
+
+    关键：key 从哪来、URL 是什么、协议怎么讲、失败怎么重试 —— 全部外包给 Pi，
+    Python 侧只送「问什么」和「跟谁问」（provider + model）。
+    """
+    import subprocess
+    bridge = Path(__file__).resolve().parent / "pi_ai_bridge.mjs"
+    if not bridge.exists():
+        raise RuntimeError("找不到 local/scripts/pi_ai_bridge.mjs（Pi 侧车）")
+    if not shutil.which("node"):
+        raise RuntimeError("要用 Pi 的引擎需要 node（Pi Coding Agent 自带 node 环境）")
+    req = json.dumps({"provider": prov["name"], "model": prov["model"],
+                      "system": system, "messages": messages,
+                      "options": {"maxTokens": max_tokens}})
+    proc = subprocess.Popen(["node", str(bridge)], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, bufsize=1)
+    try:
+        proc.stdin.write(req + "\n")
+        proc.stdin.flush()
+        # 侧车读到 stdin EOF 才开跑 ⇒ 写完立刻关，否则两边互等（死锁）
+        try:
+            proc.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("text"):
+                yield ("text", ev["text"])
+            elif ev.get("error"):
+                raise RuntimeError("Pi 引擎报错：" + str(ev["error"]))
+            elif "done" in ev:
+                yield ("done", ev.get("done") or {})
+                break
+    finally:
+        try:
+            proc.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def stream(prov: dict, system: str, messages: list, max_tokens: int, timeout: int = 90):
     """向 provider 发一次流式请求，产出 ('text', 片段) / ('done', 收尾信息)。
 
@@ -486,6 +567,9 @@ def stream(prov: dict, system: str, messages: list, max_tokens: int, timeout: in
     """
     if prov.get("backend") == "litellm":
         yield from _litellm_stream(prov, system, messages, max_tokens, timeout)
+        return
+    if prov.get("backend") == "pi-ai":
+        yield from _pi_ai_stream(prov, system, messages, max_tokens, timeout)
         return
     yield from _native_stream(prov, system, messages, max_tokens, timeout)
 

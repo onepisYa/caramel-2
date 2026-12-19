@@ -5,6 +5,7 @@
 > 版本保存：**自 2026-12-18 19:0x 起由 git 历史承担**（分支 `onepisya-dev-fork`），不再保留 `.bak` 旁挂文件 —— 备份文件是「拉屎」，版本该由版本库管
 > 上游 README 仍是权威功能文档（README.md，英文）；本文件只管**本地怎么跑、怎么维护**。
 > 修订记录：v2.1（16:2x 补 ASR 复核结果 + whisper 模型并发拉取记录 + bootstrap 端到端复跑 + 事故 G/H）→ v2 附录
+> 修订记录：v3.1（19:5x **文本引擎外包给 Pi**：新增 `local/scripts/pi_ai_bridge.mjs`（Node 侧车，直接 import **Pi 自带的 pi-ai**；key/URL/协议/重试全归 Pi 管）；判定自动：provider 来自 Pi 注册表且模型在 Pi 目录里 → 走 pi-ai，否则走原生适配器（零依赖兜底）；node 启动+导入 pi-ai 实测仅 37–61 ms；规则 19）
 > 修订记录：v3.0（19:4x **复用 Pi Coding Agent 的 provider 注册表**：`~/.pi/agent/models.json` / `settings.json` / `auth.json` 自动读取，Pi 支持的模型零配置可用（含 `!命令` 取 key）；协议扩到三种（加 OpenAI Responses）；LiteLLM 做成**可选后端**（import 保护，没装不影响）；Ollama 本地模型仓库路径打通；规则 17）
 > 修订记录：v2.9（19:5x **真·流式对话台**：LLM 走 SSE 逐 token → 按句切 → 逐句合成 → SSE 推 PCM（端到端首声 2.1 s，旧的整段阻塞是 3.5 s）；**语气在流式模式下解锁**（接 upstream 私有 `_patches`，上游文件零改动）；**播放节流 + 暂停/停止**（连点不叠音、⏹ 立刻掐掉实时语音）；**多 provider × 多协议**应答脑（`local/scripts/llm_client.py` + `local/config/llm.json`，认 anthropic_messages 与 chat_completions 两种协议，复用 Hermes provider 配置）；事故 P / Q）
 > 修订记录：v2.8（19:3x 对话台三件套：双方音色 + 每句「▶ 回放」缓存 + 流式 PCM 输出；应答脑多 provider 兜底（事故 O、规则 15）；附作者演示视频拆解结论）
@@ -368,6 +369,7 @@ aria2 分片乱序写入，文件呈稀疏状：
 | local/scripts/token-stats.py | 脚本 | 会话 token 统计（口径写在文件头，保证档案里的数字可复现） | 无 |
 | local/scripts/llm_client.py | 脚本 | 多 provider × 多协议的 LLM 客户端（**读 Pi / Hermes / 项目三份注册表**；anthropic_messages / chat_completions / openai_responses 三种协议；LiteLLM 可选后端） | 无 |
 | local/config/llm.json | 配置 | **可编辑的大模型配置**（provider / 模型 / 协议 / 兜底链 / key 变量名） | 无（换 provider 就改这个文件） |
+| local/scripts/pi_ai_bridge.mjs | 脚本 | **Pi 侧车**（Node）：import Pi 自带的 pi-ai，把 Pi 的 provider/模型/认证变成 NDJSON 流 | 无（Pi 不在时自动不启用） |
 | generations/caramel-2-female_20261218_181811.wav | 证据 | upstream `/api/generate` 路径可用（2.88 s 音频 / 2.36 s 合成） | 可重跑 API 复现则可删 |
 | generations/caramel-2-female_20261218_181824.wav | 证据 | 文字模式对话路径（5.28 s 应答） | 同上 |
 | generations/caramel-2-female_20261218_181840.wav | 证据 | 语音模式全链路 ASR→LLM→TTS（7.04 s 应答） | 同上 |
@@ -460,6 +462,9 @@ uv cache clean 可回收，但下次 ASR 需重装）、brew aria2（并发下�
     Hermes 的 `~/.hermes/config.yaml`）—— 同一个 provider 名按优先级合并字段，缺的由别人补。
     别人的注册表**只读不写**；key 不进我们的仓库。
 18. **重依赖要设成可选后端**：LiteLLM 这类重包不设为默认依赖（供应链 + 安装成本），改成 `backend: litellm` 的 import 保护式可选路径 —— 想要的人自己装，不想要的人零成本。
+19. **能外包就别重写**：文本模型这块已有成熟实现（Pi 的 `pi-ai`，20+ provider、MIT 许可），
+    我们的做法是**直接 import Pi 自己安装目录里那份**（零安装、零 npm），只在 Pi 缺席时退回自研适配器。
+    判断口径：先问「现成实现能不能直接用」，再问「要不要做成可选路径」。
 14. **优先扩展 upstream，不平行重造**：评估「上游是不是已经能做这事」要读到**端点级**（列它的路由与前端调用），不能只跑个冒烟测试就下结论。缺的那一段用**继承 + 注入**的方式补（如 `local/scripts/chat_web.py` 继承 `web.py` 的 Handler），这样上游的 UI、播放列表、主题与后续修复红利都能直接接上。
 
 ---
